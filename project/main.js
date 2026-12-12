@@ -424,7 +424,7 @@ function createWindow() {
         alwaysOnTop: true,
         resizable: false,
         hasShadow: false,
-        skipTaskbar: false,
+        skipTaskbar: true,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true,
@@ -457,7 +457,7 @@ function createWindow() {
     });
     mainWindow.on('show', () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.setSkipTaskbar(false);
+            mainWindow.setSkipTaskbar(true);
         }
         syncHudVisibleMarker(true);
         updateTrayMenu();
@@ -522,7 +522,7 @@ function showHudWindow() {
             mainWindow.setPosition(clamped.x, clamped.y);
         }
     } catch { /* ignore bounds check */ }
-    mainWindow.setSkipTaskbar(false);
+    mainWindow.setSkipTaskbar(true);
     mainWindow.show();
     if (process.platform === 'darwin') {
         app.focus({ steal: true });
@@ -728,6 +728,8 @@ function startHudCommandServer() {
                 const cmd = raw.trim();
                 if (cmd === 'toggle-replay') {
                     summonReplayHud();
+                } else if (cmd === 'toggle-hud') {
+                    toggleHudVisibility();
                 } else if (cmd === 'show') {
                     showHudWindow();
                 } else if (cmd === 'toggle-record' && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
@@ -766,6 +768,9 @@ if (!gotSingleInstanceLock) {
         }
     });
     app.whenReady().then(async () => {
+        if (process.platform === 'darwin' && app.dock?.hide) {
+            app.dock.hide();
+        }
         fs.mkdirSync(SESSIONS_ROOT_DIR, { recursive: true });
         try { fs.writeFileSync(HUD_PID_PATH, String(process.pid), 'utf8'); } catch { /* ignore */ }
         session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
