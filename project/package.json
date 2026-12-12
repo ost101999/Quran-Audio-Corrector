@@ -30,6 +30,8 @@
     ],
     "asarUnpack": [
       "core/win-pdf-detector.ps1",
+      "core/win-audio-bridge.cs",
+      "core/mac-zoom-bridge.swift",
       "core/pdf-render-helper.html",
       "node_modules/pdfjs-dist/**"
     ],

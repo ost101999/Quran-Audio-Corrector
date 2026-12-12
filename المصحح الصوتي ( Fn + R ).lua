@@ -1,10 +1,12 @@
 -- Toggle / Summon المصحح الصوتي with Right Command (mapped to Fn) + R,
+-- toggle Instant Student Replay with Fn + E,
 -- and toggle Recording with F3 (Mission Control key without Fn) only while the HUD is visible.
 local DEV_COMMAND_PATH = "/Users/omarsherif/My Apps/المصحح الصوتي/project/dev.command"
 local PACKAGED_APP_PATH = "/Applications/المصحح الصوتي.app"
 local STATE_DIR = (os.getenv("HOME") or "") .. "/.quran-audio-corrector"
 local HUD_PID_PATH = STATE_DIR .. "/hud.pid"
 local HUD_VISIBLE_PATH = STATE_DIR .. "/hud.visible"
+local HUD_SOCK_PATH = STATE_DIR .. "/hud.sock"
 local MISSION_CONTROL_KEYCODE = 160
 
 local isLaunchingCorrector = false
@@ -86,8 +88,25 @@ local function triggerAudioRecord()
     end
 end
 
+local function triggerStudentReplay()
+    local pid = readPidFile(HUD_PID_PATH)
+    if pid and hs.fs.attributes(HUD_SOCK_PATH) then
+        local task = hs.task.new("/bin/sh", function(exitCode)
+            if exitCode ~= 0 then
+                launchCorrector()
+            end
+        end, { "-c", string.format("printf 'toggle-replay\\n' | /usr/bin/nc -U -w 1 %q", HUD_SOCK_PATH) })
+        if task and task:start() then
+            return
+        end
+    end
+
+    launchCorrector()
+end
+
 _G.toggleAudioCorrector = toggleAudioCorrector
 _G.triggerAudioRecord = triggerAudioRecord
+_G.triggerStudentReplay = triggerStudentReplay
 
 if _G.toggleAudioCorrectorTap then
     _G.toggleAudioCorrectorTap:stop()
@@ -114,6 +133,30 @@ _G.toggleAudioCorrectorTap = hs.eventtap.new({ hs.eventtap.event.types.keyDown }
 end)
 
 _G.toggleAudioCorrectorTap:start()
+
+if _G.toggleStudentReplayTap then
+    _G.toggleStudentReplayTap:stop()
+end
+
+_G.toggleStudentReplayTap = hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function(event)
+    if event:getKeyCode() ~= 14 then -- E key
+        return false
+    end
+
+    local flags = event:getFlags()
+    if not flags.fn or flags.cmd or flags.shift or flags.alt or flags.ctrl then
+        return false
+    end
+
+    if event:getProperty(hs.eventtap.event.properties.keyboardEventAutorepeat) ~= 0 then
+        return true
+    end
+
+    hs.timer.doAfter(0, triggerStudentReplay)
+    return true
+end)
+
+_G.toggleStudentReplayTap:start()
 
 if _G.audioCorrectorRecordKeyTap then
     _G.audioCorrectorRecordKeyTap:stop()

@@ -1,7 +1,8 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, screen, clipboard, shell, dialog, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, clipboard, shell, dialog, Tray, Menu, nativeImage, session, desktopCapturer } = require('electron');
 const { registerAppUpdates } = require('./core/app-update');
 const { registerDevMode } = require('./core/dev-mode');
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 const os = require('node:os');
 const { execFile, spawn } = require('node:child_process');
@@ -41,6 +42,11 @@ const loadLiveCore = (relPath) => devModeController ? devModeController.requireM
 let isQuitting = false;
 let lastKnownDetectedPdf = '';
 let preReviewBounds = null;
+let preReplayBounds = null;
+let currentLogicalMode = 'bar';
+let hiddenBeforeReplay = false;
+let studentAudioBridge = null;
+let hudCommandServer = null;
 let moveSaveTimer = null;
 let barMovedSinceExpand = false;
 let suppressMoveUntil = 0;
@@ -392,9 +398,12 @@ async function copyFileToOsClipboard(filePath) {
 
 function createWindow() {
     const savedHud = loadHudState();
-    const initialMode = savedHud?.mode === 'pill' ? 'pill' : 'bar';
+    const forceReplayArg = process.argv.includes('--hud-mode=replay');
+    const savedMode = savedHud?.mode === 'pill' ? 'pill' : 'bar';
+    const initialMode = forceReplayArg ? 'replay' : savedMode;
+    currentLogicalMode = initialMode;
     const initW = initialMode === 'pill' ? 128 : 432;
-    const initH = initialMode === 'pill' ? 156 : 192;
+    const initH = initialMode === 'pill' ? 156 : (initialMode === 'replay' ? 112 : 192);
     const startX = initialMode === 'pill' && Number.isFinite(Number(savedHud?.pillPos?.x))
         ? savedHud.pillPos.x
         : savedHud?.x;
@@ -431,7 +440,7 @@ function createWindow() {
     const persistCurrentBounds = (fromUserMove = false) => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         const b = mainWindow.getBounds();
-        if (b.width > 460) return; // Never overwrite docked bar/pill position with centered Review modal
+        if (b.width > 460 || currentLogicalMode === 'replay') return; // Never overwrite docked bar/pill position with Review or Replay
         const isPill = b.width <= 160;
         if (isPill) {
             saveHudState({ x: b.x, y: b.y, mode: 'pill', pillPos: { x: b.x, y: b.y } });
@@ -643,6 +652,12 @@ function createMacAppMenu() {
 }
 
 function registerShortcuts() {
+    try {
+        globalShortcut.register('F19', () => {
+            summonReplayHud();
+        });
+    } catch { /* ignore shortcut collision */ }
+
     const bindings = [
         ['F20', 'toggle-record'],
         ['F22', 'undo-last'],
@@ -662,6 +677,70 @@ function registerShortcuts() {
 
 const HUD_PID_PATH = path.join(path.dirname(HUD_STATE_PATH), 'hud.pid');
 const HUD_VISIBLE_PATH = path.join(path.dirname(HUD_STATE_PATH), 'hud.visible');
+const HUD_CMD_ENDPOINT = process.platform === 'win32'
+    ? '\\\\.\\pipe\\QuranAudioCorrector_CMD'
+    : path.join(path.dirname(HUD_STATE_PATH), 'hud.sock');
+
+function summonReplayHud() {
+    const wasVisible = Boolean(
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        mainWindow.isVisible() &&
+        !mainWindow.isMinimized()
+    );
+    if (currentLogicalMode !== 'replay') {
+        hiddenBeforeReplay = !wasVisible;
+    }
+    if (!wasVisible) {
+        showHudWindow();
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.focus();
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        const sendReplayEvent = () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('hud-shortcut', 'toggle-replay', { hiddenBeforeReplay });
+            }
+        };
+        if (mainWindow.webContents.isLoading()) {
+            mainWindow.webContents.once('did-finish-load', sendReplayEvent);
+        } else {
+            sendReplayEvent();
+        }
+    }
+}
+
+function startHudCommandServer() {
+    if (hudCommandServer) return;
+    if (process.platform !== 'win32') {
+        try {
+            fs.mkdirSync(path.dirname(HUD_CMD_ENDPOINT), { recursive: true });
+            if (fs.existsSync(HUD_CMD_ENDPOINT)) fs.unlinkSync(HUD_CMD_ENDPOINT);
+        } catch { /* ignore */ }
+    }
+    const server = net.createServer((socket) => {
+        let buf = '';
+        socket.on('data', (chunk) => {
+            buf += chunk.toString('utf8');
+            const lines = buf.split(/\r?\n/);
+            buf = lines.pop() || '';
+            for (const raw of lines) {
+                const cmd = raw.trim();
+                if (cmd === 'toggle-replay') {
+                    summonReplayHud();
+                } else if (cmd === 'show') {
+                    showHudWindow();
+                } else if (cmd === 'toggle-record' && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+                    mainWindow.webContents.send('hud-shortcut', 'toggle-record');
+                }
+            }
+        });
+        socket.on('error', () => {});
+    });
+    server.on('error', () => {});
+    server.listen(HUD_CMD_ENDPOINT);
+    hudCommandServer = server;
+}
 
 function syncHudVisibleMarker(visible) {
     if (process.platform === 'win32') return;
@@ -679,12 +758,24 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
     app.quit();
 } else {
-    app.on('second-instance', () => {
-        showHudWindow();
+    app.on('second-instance', (_event, argv) => {
+        if (Array.isArray(argv) && argv.includes('--hud-mode=replay')) {
+            summonReplayHud();
+        } else {
+            showHudWindow();
+        }
     });
     app.whenReady().then(async () => {
         fs.mkdirSync(SESSIONS_ROOT_DIR, { recursive: true });
         try { fs.writeFileSync(HUD_PID_PATH, String(process.pid), 'utf8'); } catch { /* ignore */ }
+        session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+            try {
+                const sources = await desktopCapturer.getSources({ types: ['screen'] });
+                callback(sources[0] ? { video: sources[0], audio: 'loopback' } : {});
+            } catch {
+                callback({});
+            }
+        });
         devModeController = registerDevMode({
             app,
             ipcMain,
@@ -697,6 +788,22 @@ if (!gotSingleInstanceLock) {
         createWindow();
         createTray();
         registerShortcuts();
+        startHudCommandServer();
+        studentAudioBridge = loadLiveCore('./core/student-audio-bridge').createStudentAudioBridge({
+            userDataDir: app.getPath('userData'),
+            baseDir: __dirname,
+            onAudioChunk: (chunk) => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send('student-audio:chunk', chunk);
+                }
+            },
+            onStatus: (st) => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send('student-audio:status', st);
+                }
+            },
+        });
+        void studentAudioBridge.start();
         registerAppUpdates({ app, ipcMain, shell, dialog, getMainWindow: () => mainWindow });
     });
     if (process.platform !== 'win32') {
@@ -729,6 +836,17 @@ app.on('will-quit', () => {
             fs.unlinkSync(HUD_PID_PATH);
         }
     } catch { /* ignore */ }
+    if (studentAudioBridge) {
+        try { studentAudioBridge.stop(); } catch { /* ignore */ }
+        studentAudioBridge = null;
+    }
+    if (hudCommandServer) {
+        try { hudCommandServer.close(); } catch { /* ignore */ }
+        hudCommandServer = null;
+        if (process.platform !== 'win32') {
+            try { if (fs.existsSync(HUD_CMD_ENDPOINT)) fs.unlinkSync(HUD_CMD_ENDPOINT); } catch { /* ignore */ }
+        }
+    }
     globalShortcut.unregisterAll();
     if (tray && !tray.isDestroyed()) {
         try { tray.destroy(); } catch { /* ignore */ }
@@ -754,7 +872,7 @@ ipcMain.handle('hud:hide-to-tray', () => {
     return { ok: true };
 });
 
-ipcMain.handle('hud:resize', (_event, { width, height, anchorSide }) => {
+ipcMain.handle('hud:resize', (_event, { width, height, anchorSide, modeName }) => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
     const bounds = mainWindow.getBounds();
     const display = screen.getDisplayMatching(bounds);
@@ -762,9 +880,12 @@ ipcMain.handle('hud:resize', (_event, { width, height, anchorSide }) => {
     const workArea = display.workArea || area;
     const nextW = Math.round(Math.max(68, Math.min(Number(width) || 78, workArea.width - 20)));
     const nextH = Math.round(Math.max(88, Math.min(Number(height) || 112, workArea.height - 20)));
+    const resolvedMode = modeName || (anchorSide === 'center' ? 'review' : (nextW <= 160 ? 'pill' : 'bar'));
+    const prevLogicalMode = currentLogicalMode;
+    currentLogicalMode = resolvedMode;
 
     if (anchorSide === 'center') {
-        if (bounds.width <= 460) preReviewBounds = { ...bounds };
+        if (bounds.width <= 460 && prevLogicalMode !== 'replay') preReviewBounds = { ...bounds };
         suppressMoveUntil = Date.now() + 400;
         const centerX = Math.max(workArea.x + 8, Math.round(workArea.x + (workArea.width - nextW) / 2));
         const centerY = Math.max(workArea.y + 8, Math.round(workArea.y + (workArea.height - nextH) / 2));
@@ -778,6 +899,33 @@ ipcMain.handle('hud:resize', (_event, { width, height, anchorSide }) => {
         preReviewBounds = null;
         mainWindow.setBounds({ x: restoredPos.x, y: restoredPos.y, width: nextW, height: nextH });
         return { ok: true };
+    }
+
+    if (resolvedMode === 'replay') {
+        if (prevLogicalMode !== 'replay') {
+            preReplayBounds = { ...bounds, wasPill: bounds.width <= 160 };
+        }
+        suppressMoveUntil = Date.now() + 400;
+        const onRightHalf = (bounds.x + bounds.width / 2) > (area.x + area.width / 2);
+        const onBottomHalf = (bounds.y + bounds.height / 2) > (area.y + area.height / 2);
+        const rawX = bounds.width <= 160
+            ? (onRightHalf ? (bounds.x + bounds.width - nextW) : bounds.x)
+            : bounds.x;
+        const rawY = onBottomHalf ? (bounds.y + bounds.height - nextH) : bounds.y;
+        const clamped = clampHudCoordinates(rawX, rawY, nextW, nextH);
+        mainWindow.setBounds({ x: clamped.x, y: clamped.y, width: nextW, height: nextH });
+        return { ok: true };
+    }
+
+    if (preReplayBounds) {
+        suppressMoveUntil = Date.now() + 400;
+        const target = preReplayBounds;
+        preReplayBounds = null;
+        if ((resolvedMode === 'pill') === target.wasPill) {
+            const restored = clampHudCoordinates(target.x, target.y, nextW, nextH);
+            mainWindow.setBounds({ x: restored.x, y: restored.y, width: nextW, height: nextH });
+            return { ok: true };
+        }
     }
 
     if (bounds.width === nextW && bounds.height === nextH) {
@@ -849,6 +997,33 @@ ipcMain.handle('hud:save-mic', (_event, payload) => {
         micDeviceId: String(payload?.deviceId || ''),
         micLabel: String(payload?.label || ''),
     });
+});
+
+ipcMain.handle('hud:save-call-sink', (_event, payload) => {
+    return saveHudState({
+        callSinkDeviceId: String(payload?.deviceId || ''),
+        callSinkLabel: String(payload?.label || ''),
+    });
+});
+
+ipcMain.handle('hud:restore-after-replay', (_event, payload) => {
+    if (payload?.hide && hiddenBeforeReplay) {
+        hiddenBeforeReplay = false;
+        hideHudWindow();
+    } else {
+        hiddenBeforeReplay = false;
+    }
+    return { ok: true };
+});
+
+ipcMain.handle('student-audio:get-status', () => {
+    return studentAudioBridge ? studentAudioBridge.getStatus() : { mode: 'fallback-loopback', state: 'idle', pid: 0, vmAvailable: false };
+});
+
+ipcMain.handle('student-audio:set-replay-routing', (_event, payload) => {
+    if (!studentAudioBridge) return { ok: false };
+    const ok = studentAudioBridge.setReplayRouting(Boolean(payload?.active), payload?.isolateLocalMonitoring !== false);
+    return { ok };
 });
 
 ipcMain.handle('hud:list-students', () => {

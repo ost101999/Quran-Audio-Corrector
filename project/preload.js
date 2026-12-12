@@ -1,7 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const modeArg = process.argv.find(a => a.startsWith('--hud-mode='));
-const initialMode = modeArg && modeArg.split('=')[1] === 'pill' ? 'pill' : 'bar';
+const rawMode = modeArg ? modeArg.split('=')[1] : 'bar';
+const initialMode = rawMode === 'pill' ? 'pill' : (rawMode === 'replay' ? 'replay' : 'bar');
 
 contextBridge.exposeInMainWorld('correctorAPI', {
     platform: process.platform,
@@ -12,6 +13,20 @@ contextBridge.exposeInMainWorld('correctorAPI', {
     showContextMenu: () => ipcRenderer.invoke('hud:show-context-menu'),
     hideToTray: () => ipcRenderer.invoke('hud:hide-to-tray'),
     saveMic: (payload) => ipcRenderer.invoke('hud:save-mic', payload),
+    saveCallSink: (payload) => ipcRenderer.invoke('hud:save-call-sink', payload),
+    restoreAfterReplay: (payload) => ipcRenderer.invoke('hud:restore-after-replay', payload),
+    getStudentAudioStatus: () => ipcRenderer.invoke('student-audio:get-status'),
+    setReplayRouting: (payload) => ipcRenderer.invoke('student-audio:set-replay-routing', payload),
+    onStudentAudioChunk: (cb) => {
+        const handler = (_event, chunk) => cb(chunk);
+        ipcRenderer.on('student-audio:chunk', handler);
+        return () => ipcRenderer.removeListener('student-audio:chunk', handler);
+    },
+    onStudentAudioStatus: (cb) => {
+        const handler = (_event, status) => cb(status);
+        ipcRenderer.on('student-audio:status', handler);
+        return () => ipcRenderer.removeListener('student-audio:status', handler);
+    },
     listStudents: () => ipcRenderer.invoke('hud:list-students'),
     detectActiveStudent: () => ipcRenderer.invoke('hud:detect-active-student'),
     openOutputFolder: () => ipcRenderer.invoke('hud:open-output-folder'),
@@ -30,7 +45,7 @@ contextBridge.exposeInMainWorld('correctorAPI', {
     devModeStatus: () => ipcRenderer.invoke('dev-mode:status'),
     devModeToggle: () => ipcRenderer.invoke('dev-mode:toggle'),
     onShortcut: (cb) => {
-        const handler = (_event, action) => cb(action);
+        const handler = (_event, action, meta) => cb(action, meta);
         ipcRenderer.on('hud-shortcut', handler);
         return () => ipcRenderer.removeListener('hud-shortcut', handler);
     },

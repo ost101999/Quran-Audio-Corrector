@@ -4,13 +4,19 @@ declare global {
   interface Window {
     correctorAPI: {
       platform: string;
-      initialMode: 'pill' | 'bar';
-      resize: (bounds: { width: number; height: number; anchorSide?: 'edge' | 'center' }) => Promise<{ ok: boolean }>;
+      initialMode: 'pill' | 'bar' | 'replay';
+      resize: (bounds: { width: number; height: number; anchorSide?: 'edge' | 'center'; modeName?: 'pill' | 'bar' | 'replay' | 'review' }) => Promise<{ ok: boolean }>;
       snapEdge: () => Promise<{ ok: boolean; side?: 'left' | 'right' }>;
-      getHudState: () => Promise<{ micDeviceId?: string; micLabel?: string; mode?: 'pill' | 'bar' }>;
+      getHudState: () => Promise<{ micDeviceId?: string; micLabel?: string; callSinkDeviceId?: string; callSinkLabel?: string; mode?: 'pill' | 'bar' }>;
       showContextMenu: () => Promise<void>;
       hideToTray: () => Promise<{ ok: boolean }>;
       saveMic: (payload: { deviceId: string; label: string }) => Promise<any>;
+      saveCallSink: (payload: { deviceId: string; label: string }) => Promise<any>;
+      restoreAfterReplay: (payload: { hide: boolean }) => Promise<{ ok: boolean }>;
+      getStudentAudioStatus: () => Promise<{ mode: string; state: string; pid: number; vmAvailable: boolean }>;
+      setReplayRouting: (payload: { active: boolean; isolateLocalMonitoring?: boolean }) => Promise<{ ok: boolean }>;
+      onStudentAudioChunk: (cb: (chunk: Uint8Array) => void) => () => void;
+      onStudentAudioStatus: (cb: (status: { mode: string; state: string; pid: number; vmAvailable: boolean }) => void) => () => void;
       listStudents: () => Promise<Array<{ id: string; name: string; academy: string; sourcePdfPath: string }>>;
       detectActiveStudent: () => Promise<{
         detected: { studentId: string; studentName: string; sourcePdfPath: string; detectedTitle: string } | null;
@@ -32,7 +38,7 @@ declare global {
       startUpdate: () => Promise<{ started: boolean }>;
       devModeStatus?: () => Promise<{ available: boolean; active: boolean; fullSource?: boolean; mainOutdated?: boolean }>;
       devModeToggle?: () => Promise<{ ok: boolean; canceled?: boolean; error?: string; relaunching?: boolean }>;
-      onShortcut: (cb: (action: 'toggle-record' | 'undo-last' | 'redo-last' | 'finish-export') => void) => () => void;
+      onShortcut: (cb: (action: 'toggle-record' | 'undo-last' | 'redo-last' | 'finish-export' | 'toggle-replay', meta?: { hiddenBeforeReplay?: boolean }) => void) => () => void;
       onEditAction: (cb: (action: 'undo' | 'redo') => void) => () => void;
     };
   }

@@ -13,6 +13,9 @@ const ENGINE_FILES = [
   'preload.js',
   'core/dev-mode.js',
   'core/app-update.js',
+  'core/student-audio-bridge.js',
+  'core/win-audio-bridge.cs',
+  'core/mac-zoom-bridge.swift',
   'core/win-pdf-detector.ps1',
 ];
 

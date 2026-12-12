@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
+  AudioLines,
   Bell,
   Check,
   ChevronDown,
@@ -13,7 +14,9 @@ import {
   Loader2,
   Mic,
   Minimize2,
+  Pause,
   Play,
+  Radio,
   RefreshCw,
   RotateCcw,
   RotateCw,
@@ -24,8 +27,17 @@ import {
   X,
 } from 'lucide-react';
 import { AudioInputDevice, listAudioInputs, Mp3VoiceRecorder, playSoftTone } from './audioEncoder';
+import {
+  AudioOutputDevice,
+  DualCallAudioPlayer,
+  LoopbackFallbackCapture,
+  ReplayPlaybackState,
+  ReplaySnapshot,
+  StudentReplayBuffer,
+  listAudioOutputs,
+} from './studentReplayEngine';
 
-type HudMode = 'pill' | 'bar' | 'review';
+type HudMode = 'pill' | 'bar' | 'replay' | 'review';
 
 interface StudentOption {
   id: string;
@@ -46,7 +58,10 @@ interface SessionClip {
 }
 
 export default function App() {
-  const [mode, setMode] = useState<HudMode>(() => (window.correctorAPI?.initialMode === 'pill' ? 'pill' : 'bar'));
+  const [mode, setMode] = useState<HudMode>(() => {
+    const init = window.correctorAPI?.initialMode;
+    return init === 'pill' ? 'pill' : (init === 'replay' ? 'replay' : 'bar');
+  });
   const [students, setStudents] = useState<StudentOption[]>([]);
   const [manualLock, setManualLock] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<{
@@ -92,8 +107,36 @@ export default function App() {
   const [customPageInput, setCustomPageInput] = useState<string>('');
   const [playingClipId, setPlayingClipId] = useState<string | null>(null);
 
+  // Instant student replay state
+  const [replaySnapshot, setReplaySnapshot] = useState<ReplaySnapshot | null>(null);
+  const [replayState, setReplayState] = useState<ReplayPlaybackState>({
+    playing: false,
+    currentTime: 0,
+    duration: 0,
+    hasCallSink: false,
+    callSinkLabel: '',
+  });
+  const [studentAudioStatus, setStudentAudioStatus] = useState<{ mode: string; state: string; pid: number; vmAvailable: boolean }>({
+    mode: 'starting',
+    state: 'idle',
+    pid: 0,
+    vmAvailable: false,
+  });
+  const [audioOutputs, setAudioOutputs] = useState<AudioOutputDevice[]>([]);
+  const [activeCallSink, setActiveCallSink] = useState<AudioOutputDevice | null>(null);
+  const [showSinkMenu, setShowSinkMenu] = useState(false);
+
   const recorderRef = useRef<Mp3VoiceRecorder | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const replayBufferRef = useRef<StudentReplayBuffer | null>(null);
+  const replayPlayerRef = useRef<DualCallAudioPlayer | null>(null);
+  const loopbackCaptureRef = useRef<LoopbackFallbackCapture | null>(null);
+  const suppressCaptureUntilRef = useRef<number>(0);
+  const replayPlayingRef = useRef<boolean>(false);
+  const preReplayModeRef = useRef<'pill' | 'bar'>('pill');
+  const hiddenAfterReplayRef = useRef<boolean>(false);
+  const scrubbingWaveformRef = useRef<boolean>(false);
+  const waveformTrackRef = useRef<HTMLDivElement | null>(null);
   const modeRef = useRef<HudMode>(mode);
   modeRef.current = mode;
   const hasRecordingAlert = Boolean(recordingAlert);
@@ -121,13 +164,104 @@ export default function App() {
     const api = window.correctorAPI;
     if (!api) return;
     if (mode === 'pill') {
-      void api.resize({ width: 128, height: 156, anchorSide: 'edge' });
+      void api.resize({ width: 128, height: 156, anchorSide: 'edge', modeName: 'pill' });
     } else if (mode === 'bar') {
-      void api.resize({ width: 432, height: hasRecordingAlert ? 248 : 192, anchorSide: 'edge' });
+      void api.resize({ width: 432, height: hasRecordingAlert ? 248 : 192, anchorSide: 'edge', modeName: 'bar' });
+    } else if (mode === 'replay') {
+      void api.resize({ width: 432, height: showSinkMenu ? 196 : 112, anchorSide: 'edge', modeName: 'replay' });
     } else {
-      void api.resize({ width: 900, height: 760, anchorSide: 'center' });
+      void api.resize({ width: 900, height: 760, anchorSide: 'center', modeName: 'review' });
     }
-  }, [mode, hasRecordingAlert]);
+  }, [mode, hasRecordingAlert, showSinkMenu]);
+
+  // Continuous 30s student audio capture + dual-output replay pipeline
+  useEffect(() => {
+    const api = window.correctorAPI;
+    if (!api) return;
+    let alive = true;
+
+    const ring = new StudentReplayBuffer(24000, 30);
+    replayBufferRef.current = ring;
+    const loopback = new LoopbackFallbackCapture();
+    loopbackCaptureRef.current = loopback;
+
+    const player = new DualCallAudioPlayer({
+      onProgress: (st) => {
+        if (!alive) return;
+        const wasPlaying = replayPlayingRef.current;
+        replayPlayingRef.current = st.playing;
+        if (wasPlaying && !st.playing) {
+          suppressCaptureUntilRef.current = Date.now() + 260;
+        }
+        setReplayState(st);
+      },
+      onRoutingChange: (active, isolateLocalMonitoring) => {
+        void api.setReplayRouting({ active, isolateLocalMonitoring });
+      },
+    });
+    replayPlayerRef.current = player;
+
+    const syncCallOutputs = async () => {
+      try {
+        const saved = await api.getHudState().catch(() => null);
+        const outputs = await listAudioOutputs();
+        if (!alive) return;
+        setAudioOutputs(outputs);
+        const pref = saved?.callSinkDeviceId || saved?.callSinkLabel
+          ? { deviceId: saved.callSinkDeviceId, label: saved.callSinkLabel }
+          : null;
+        const resolved = await player.resolveCallSink(pref);
+        if (alive) setActiveCallSink(resolved);
+      } catch { /* ignore */ }
+    };
+
+    void syncCallOutputs();
+    navigator.mediaDevices?.addEventListener?.('devicechange', syncCallOutputs);
+
+    const ensureCaptureMode = async (st: { mode: string; state: string; pid: number; vmAvailable: boolean }) => {
+      if (!alive) return;
+      setStudentAudioStatus(st);
+      if (st.mode === 'zoom-native') {
+        if (loopback.isActive()) loopback.stop();
+      } else if (st.mode === 'fallback-loopback') {
+        if (!loopback.isActive()) {
+          await loopback.start((samples) => {
+            if (!alive || replayPlayingRef.current || Date.now() < suppressCaptureUntilRef.current) return;
+            ring.pushFloat32Samples(samples);
+          });
+        }
+      }
+    };
+
+    void api.getStudentAudioStatus().then(ensureCaptureMode).catch(() => {});
+    const unsubStatus = api.onStudentAudioStatus((st) => {
+      void ensureCaptureMode(st);
+    });
+    const unsubChunk = api.onStudentAudioChunk((chunk) => {
+      if (!alive || replayPlayingRef.current || Date.now() < suppressCaptureUntilRef.current) return;
+      ring.pushPcm16Bytes(chunk);
+    });
+
+    if (api.initialMode === 'replay') {
+      void api.getHudState().then((saved) => {
+        if (!alive) return;
+        preReplayModeRef.current = saved?.mode === 'pill' ? 'pill' : 'bar';
+        const snap = ring.captureSnapshot(90);
+        setReplaySnapshot(snap);
+        player.loadSnapshot(snap);
+      }).catch(() => {});
+    }
+
+    return () => {
+      alive = false;
+      navigator.mediaDevices?.removeEventListener?.('devicechange', syncCallOutputs);
+      unsubStatus();
+      unsubChunk();
+      player.dispose();
+      loopback.stop();
+      void api.setReplayRouting({ active: false });
+    };
+  }, []);
 
   // Warm up microphone pipeline once on boot (auto-defaults to Voicemeeter Out B1 or saved choice)
   useEffect(() => {
@@ -164,12 +298,94 @@ export default function App() {
     };
   }, []);
 
-  // Toggle between compact Pill and expanded Bar with Esc when HUD window is focused
+  const openReplayBar = useCallback((hiddenBefore = false) => {
+    if (modeRef.current !== 'replay') {
+      preReplayModeRef.current = modeRef.current === 'pill' ? 'pill' : 'bar';
+      hiddenAfterReplayRef.current = hiddenBefore;
+    }
+    setShowMicMenu(false);
+    setShowUpdateMenu(false);
+    setShowSinkMenu(false);
+
+    const ring = replayBufferRef.current;
+    const player = replayPlayerRef.current;
+    if (ring && player) {
+      const snap = ring.captureSnapshot(90);
+      setReplaySnapshot(snap);
+      player.loadSnapshot(snap);
+    }
+    setMode('replay');
+  }, []);
+
+  const closeReplayBar = useCallback(() => {
+    setShowSinkMenu(false);
+    replayPlayerRef.current?.stop();
+    replayPlayingRef.current = false;
+    const restoreMode = preReplayModeRef.current;
+    const shouldHide = hiddenAfterReplayRef.current;
+    hiddenAfterReplayRef.current = false;
+    setMode(restoreMode);
+    if (shouldHide) {
+      void window.correctorAPI?.restoreAfterReplay({ hide: true });
+    }
+  }, []);
+
+  const toggleReplayPlayback = useCallback(async () => {
+    const player = replayPlayerRef.current;
+    if (!player) return;
+    const st = player.getState();
+    if (st.duration <= 0) return;
+    if (st.playing) {
+      player.pause();
+    } else {
+      await player.play();
+    }
+  }, []);
+
+  const handleReplayShortcut = useCallback((meta?: { hiddenBeforeReplay?: boolean }) => {
+    if (modeRef.current !== 'replay') {
+      openReplayBar(Boolean(meta?.hiddenBeforeReplay));
+    } else {
+      void toggleReplayPlayback();
+    }
+  }, [openReplayBar, toggleReplayPlayback]);
+
+  // Toggle between compact Pill and expanded Bar with Esc, plus Space / Arrows in Replay mode
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.repeat) return;
       const tag = (document.activeElement?.tagName || '').toUpperCase();
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (modeRef.current === 'replay') {
+        if (e.key === 'Escape' && !e.repeat) {
+          e.preventDefault();
+          if (showSinkMenu) {
+            setShowSinkMenu(false);
+          } else {
+            closeReplayBar();
+          }
+          return;
+        }
+        if ((e.code === 'Space' || e.key === ' ') && !e.repeat) {
+          e.preventDefault();
+          void toggleReplayPlayback();
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const st = replayPlayerRef.current?.getState();
+          if (st) replayPlayerRef.current?.seek(st.currentTime - 5);
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          const st = replayPlayerRef.current?.getState();
+          if (st) replayPlayerRef.current?.seek(st.currentTime + 5);
+          return;
+        }
+      }
+
+      if (e.key !== 'Escape' || e.repeat) return;
       e.preventDefault();
       if (showMicMenu) {
         setShowMicMenu(false);
@@ -183,7 +399,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showMicMenu, showUpdateMenu]);
+  }, [showMicMenu, showUpdateMenu, showSinkMenu, closeReplayBar, toggleReplayPlayback]);
 
   const checkAppUpdates = useCallback(async (silent = false) => {
     if (!window.correctorAPI?.checkForUpdates) return;
@@ -559,15 +775,17 @@ export default function App() {
     handleUndoLast,
     handleRedoLast,
     handleExport,
+    handleReplayShortcut,
   });
   shortcutHandlersRef.current = {
     toggleRecording,
     handleUndoLast,
     handleRedoLast,
     handleExport,
+    handleReplayShortcut,
   };
 
-  // Listen to global shortcuts F17 / F22 / F21 / F20 and focused Undo/Redo shortcuts
+  // Listen to global shortcuts F17 / F19 / F22 / F21 / F20 and focused Undo/Redo shortcuts
   useEffect(() => {
     const isTypingElement = (el: Element | null) => {
       if (!(el instanceof HTMLElement)) return false;
@@ -589,12 +807,13 @@ export default function App() {
     };
 
     window.addEventListener('keydown', onFocusedUndoRedo);
-    const unsubGlobal = window.correctorAPI?.onShortcut((action) => {
+    const unsubGlobal = window.correctorAPI?.onShortcut((action, meta) => {
       const h = shortcutHandlersRef.current;
       if (action === 'toggle-record') void h.toggleRecording();
       else if (action === 'undo-last') void h.handleUndoLast();
       else if (action === 'redo-last') void h.handleRedoLast();
       else if (action === 'finish-export') void h.handleExport('web_link');
+      else if (action === 'toggle-replay') h.handleReplayShortcut(meta);
     });
     const unsubEdit = window.correctorAPI?.onEditAction((action) => {
       if (isTypingElement(document.activeElement)) {
@@ -784,16 +1003,266 @@ export default function App() {
             )}
           </button>
 
-          {/* Expand / Counter Chip */}
-          <button
-            type="button"
-            onClick={() => setMode('bar')}
-            title="توسيع شريط المصحح الصوتي"
-            className="hud-no-drag w-full rounded-xl py-0.5 px-1 bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold flex items-center justify-center gap-1 transition-colors"
-          >
-            <span>{busy ? 'رفع...' : isRecording ? `${recordSeconds}ث` : recordingTransition ? 'لحظة...' : clipsCount}</span>
-            {!busy && <Volume2 size={11} className="text-emerald-300" />}
-          </button>
+          {/* Expand / Counter + Instant Replay Row */}
+          <div className="hud-no-drag w-full flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => openReplayBar(false)}
+              title="إسماع الطالب (G3)"
+              className="w-6 h-6 shrink-0 rounded-xl bg-amber-400/15 hover:bg-amber-400/30 border border-amber-400/30 text-amber-300 flex items-center justify-center transition-colors"
+            >
+              <AudioLines size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('bar')}
+              title="توسيع شريط المصحح الصوتي"
+              className="flex-1 min-w-0 h-6 rounded-xl px-1 bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold flex items-center justify-center gap-1 transition-colors"
+            >
+              <span>{busy ? 'رفع...' : isRecording ? `${recordSeconds}ث` : recordingTransition ? 'لحظة...' : clipsCount}</span>
+              {!busy && <Volume2 size={11} className="text-emerald-300" />}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // === MODE 2B: INSTANT STUDENT REPLAY WAVEFORM BAR ===
+  if (mode === 'replay') {
+    const bars = replaySnapshot?.bars || new Array(90).fill(0);
+    const duration = replayState.duration || replaySnapshot?.durationSeconds || 0;
+    const current = Math.min(duration, replayState.currentTime || 0);
+    const progress = duration > 0 ? Math.max(0, Math.min(1, current / duration)) : 0;
+
+    const formatTime = (secs: number) => {
+      const s = Math.max(0, Math.floor(secs));
+      const mm = String(Math.floor(s / 60)).padStart(2, '0');
+      const ss = String(s % 60).padStart(2, '0');
+      return `${mm}:${ss}`;
+    };
+
+    const seekAtClientX = (clientX: number, autoPlay: boolean) => {
+      const track = waveformTrackRef.current;
+      const player = replayPlayerRef.current;
+      if (!track || !player || duration <= 0) return;
+      const rect = track.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const targetTime = ratio * duration;
+      if (autoPlay) {
+        void player.play(targetTime);
+      } else {
+        player.seek(targetTime);
+      }
+    };
+
+    const isZoomLive = studentAudioStatus.mode === 'zoom-native' && studentAudioStatus.pid > 0;
+    const statusDotClass = isZoomLive
+      ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]'
+      : studentAudioStatus.mode === 'fallback-loopback'
+        ? 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.75)]'
+        : 'bg-slate-500';
+
+    return (
+      <div
+        className="w-full h-full p-3.5"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          void window.correctorAPI?.showContextMenu();
+        }}
+      >
+        <div
+          style={{
+            boxShadow: replayState.playing
+              ? '0 12px 28px -6px rgba(2, 6, 23, 0.7), 0 0 22px -6px rgba(251, 191, 36, 0.28)'
+              : '0 12px 26px -6px rgba(2, 6, 23, 0.65), 0 4px 14px -4px rgba(15, 23, 42, 0.45)',
+            background: 'linear-gradient(160deg, rgba(17, 24, 39, 0.96), rgba(9, 13, 24, 0.98))',
+          }}
+          className={`relative w-full h-full rounded-2xl backdrop-blur-md text-slate-100 border transition-colors duration-300 px-3 py-2 flex flex-col justify-between ${
+            replayState.playing ? 'border-amber-400/55' : 'border-white/15'
+          }`}
+        >
+          {/* Slim Luxury Header */}
+          <div className="flex items-center justify-between gap-2 h-5">
+            <div className="hud-drag flex items-center gap-2 cursor-grab flex-1 min-w-0">
+              <GripVertical size={13} className="text-slate-500 shrink-0" />
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
+              <span dir="ltr" className="text-[11px] font-mono tabular-nums tracking-tight text-slate-300">
+                <span className={replayState.playing ? 'text-amber-300 font-semibold' : 'text-slate-200'}>
+                  {formatTime(current)}
+                </span>
+                <span className="text-slate-500 mx-1">/</span>
+                <span className="text-slate-400">{formatTime(duration)}</span>
+              </span>
+            </div>
+
+            <div className="hud-no-drag flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!showSinkMenu) {
+                    try { setAudioOutputs(await listAudioOutputs()); } catch { /* ignore */ }
+                  }
+                  setShowSinkMenu(v => !v);
+                }}
+                title={activeCallSink?.label || 'مخرج المكالمة'}
+                className={`p-1 rounded-lg transition-colors flex items-center gap-1 ${
+                  showSinkMenu
+                    ? 'bg-amber-400/20 text-amber-200'
+                    : activeCallSink
+                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300'
+                      : 'bg-white/5 hover:bg-white/15 text-slate-400'
+                }`}
+              >
+                <Radio size={12} />
+              </button>
+              <button
+                type="button"
+                onClick={() => closeReplayBar()}
+                title="إغلاق (Esc)"
+                className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+
+          {/* Compact Call-Output Picker */}
+          {showSinkMenu && (
+            <div
+              style={{ backgroundColor: '#090e1a' }}
+              className="hud-no-drag hud-scroll absolute inset-x-2.5 top-9 bottom-2.5 z-40 rounded-xl border border-amber-400/25 shadow-2xl p-1.5 flex flex-col gap-1 overflow-y-auto"
+            >
+              <button
+                type="button"
+                onClick={async () => {
+                  const noneChoice = { deviceId: 'none', label: 'بدون مكالمة' };
+                  await replayPlayerRef.current?.resolveCallSink(noneChoice);
+                  setActiveCallSink(null);
+                  await window.correctorAPI?.saveCallSink(noneChoice);
+                  setShowSinkMenu(false);
+                }}
+                className={`w-full text-right px-2.5 py-1 rounded-lg text-[11px] flex items-center justify-between shrink-0 ${
+                  !activeCallSink ? 'bg-amber-500/20 text-amber-200 font-bold' : 'hover:bg-white/10 text-slate-300'
+                }`}
+              >
+                <span>السماعة فقط</span>
+                {!activeCallSink && <Check size={12} className="text-amber-300 shrink-0" />}
+              </button>
+              {audioOutputs
+                .filter(dev => dev.deviceId !== 'default' && dev.deviceId !== 'communications')
+                .map(dev => {
+                  const isCurrent = activeCallSink?.deviceId === dev.deviceId || (activeCallSink?.label && activeCallSink.label === dev.label);
+                  return (
+                    <button
+                      key={dev.deviceId}
+                      type="button"
+                      onClick={async () => {
+                        const resolved = await replayPlayerRef.current?.resolveCallSink(dev);
+                        setActiveCallSink(resolved || dev);
+                        await window.correctorAPI?.saveCallSink(resolved || dev);
+                        setShowSinkMenu(false);
+                      }}
+                      className={`w-full text-left px-2.5 py-1 rounded-lg text-[11px] flex items-center justify-between gap-2 shrink-0 ${
+                        isCurrent ? 'bg-emerald-500/25 text-emerald-100 font-bold' : 'hover:bg-white/10 text-slate-200'
+                      }`}
+                      title={dev.label}
+                    >
+                      <span className="truncate flex-1" dir="ltr">{dev.label}</span>
+                      {isCurrent && <Check size={12} className="text-emerald-400 shrink-0" />}
+                    </button>
+                  );
+                })}
+            </div>
+          )}
+
+          {/* Waveform Scrubber + Controls */}
+          <div className="hud-no-drag flex items-center gap-2.5 h-10">
+            <button
+              type="button"
+              disabled={duration <= 0}
+              onClick={() => void toggleReplayPlayback()}
+              style={{
+                background: replayState.playing
+                  ? 'linear-gradient(135deg, #fbbf24, #d97706)'
+                  : 'linear-gradient(135deg, #34d399, #059669)',
+                boxShadow: replayState.playing
+                  ? '0 4px 14px -2px rgba(245, 158, 11, 0.45)'
+                  : '0 4px 14px -2px rgba(16, 185, 129, 0.35)',
+              }}
+              className="w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-slate-950 disabled:opacity-30 transition-transform active:scale-95 hover:brightness-110"
+              title={replayState.playing ? 'إيقاف (Space)' : 'تشغيل (Space)'}
+            >
+              {replayState.playing ? (
+                <Pause size={14} fill="currentColor" />
+              ) : (
+                <Play size={14} fill="currentColor" className="translate-x-[1px]" />
+              )}
+            </button>
+
+            <div
+              ref={waveformTrackRef}
+              dir="ltr"
+              onPointerDown={(e) => {
+                if (duration <= 0) return;
+                scrubbingWaveformRef.current = true;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                seekAtClientX(e.clientX, false);
+              }}
+              onPointerMove={(e) => {
+                if (!scrubbingWaveformRef.current) return;
+                seekAtClientX(e.clientX, false);
+              }}
+              onPointerUp={(e) => {
+                if (!scrubbingWaveformRef.current) return;
+                scrubbingWaveformRef.current = false;
+                try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+                seekAtClientX(e.clientX, true);
+              }}
+              onPointerCancel={() => {
+                scrubbingWaveformRef.current = false;
+              }}
+              className="relative flex-1 h-8 flex items-center gap-[1.5px] cursor-pointer select-none px-0.5"
+            >
+              {bars.map((amp, i) => {
+                const barPos = (i + 0.5) / bars.length;
+                const played = barPos <= progress;
+                const pct = Math.max(11, Math.min(100, Math.round(amp * 100)));
+                return (
+                  <span
+                    key={i}
+                    style={{ height: `${pct}%` }}
+                    className={`flex-1 rounded-full transition-colors duration-75 ${
+                      played
+                        ? 'bg-gradient-to-t from-amber-500 to-amber-300 shadow-[0_0_6px_rgba(251,191,36,0.4)]'
+                        : amp > 0.05
+                          ? 'bg-slate-400/55 hover:bg-slate-300/80'
+                          : 'bg-slate-600/35'
+                    }`}
+                  />
+                );
+              })}
+              {duration > 0 && (
+                <span
+                  style={{ left: `${progress * 100}%` }}
+                  className="pointer-events-none absolute top-0.5 bottom-0.5 w-[2px] -translate-x-1/2 rounded-full bg-amber-200 shadow-[0_0_8px_rgba(253,230,138,0.95)]"
+                />
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={duration <= 0}
+              onClick={() => {
+                const st = replayPlayerRef.current?.getState();
+                if (st) replayPlayerRef.current?.seek(st.currentTime - 5);
+              }}
+              title="-5 ثوانٍ"
+              className="w-7 h-7 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-30 text-slate-200 shrink-0 flex flex-col items-center justify-center transition-colors"
+            >
+              <RotateCcw size={12} />
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -1162,6 +1631,14 @@ export default function App() {
                 )}
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => openReplayBar(false)}
+              className="p-1.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 transition-colors"
+              title="إسماع الطالب (G3)"
+            >
+              <AudioLines size={14} />
+            </button>
             <button
               type="button"
               onClick={() => void window.correctorAPI?.openOutputFolder()}
