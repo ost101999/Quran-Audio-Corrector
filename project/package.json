@@ -32,6 +32,9 @@
       "core/win-pdf-detector.ps1",
       "core/win-audio-bridge.cs",
       "core/mac-zoom-bridge.swift",
+      "core/quran-asr-worker.py",
+      "core/quran-pages.json",
+      "core/quran-tracker-engine.mjs",
       "core/pdf-render-helper.html",
       "node_modules/pdfjs-dist/**"
     ],

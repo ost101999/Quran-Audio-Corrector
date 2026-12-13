@@ -3,6 +3,7 @@ import {
   ArrowUp,
   AudioLines,
   Bell,
+  BookOpen,
   Check,
   ChevronDown,
   Code2,
@@ -126,6 +127,11 @@ export default function App() {
   const [activeCallSink, setActiveCallSink] = useState<AudioOutputDevice | null>(null);
   const [showSinkMenu, setShowSinkMenu] = useState(false);
 
+  // Recitation tracker state
+  const [trackerActive, setTrackerActive] = useState(false);
+  const [trackerMistakeCount, setTrackerMistakeCount] = useState(0);
+  const [trackerAlertPulse, setTrackerAlertPulse] = useState(false);
+
   const recorderRef = useRef<Mp3VoiceRecorder | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const replayBufferRef = useRef<StudentReplayBuffer | null>(null);
@@ -133,6 +139,8 @@ export default function App() {
   const loopbackCaptureRef = useRef<LoopbackFallbackCapture | null>(null);
   const suppressCaptureUntilRef = useRef<number>(0);
   const replayPlayingRef = useRef<boolean>(false);
+  const trackerActiveRef = useRef<boolean>(false);
+  trackerActiveRef.current = trackerActive;
   const preReplayModeRef = useRef<'pill' | 'bar'>('pill');
   const hiddenAfterReplayRef = useRef<boolean>(false);
   const scrubbingWaveformRef = useRef<boolean>(false);
@@ -164,7 +172,7 @@ export default function App() {
     const api = window.correctorAPI;
     if (!api) return;
     if (mode === 'pill') {
-      void api.resize({ width: 128, height: 156, anchorSide: 'edge', modeName: 'pill' });
+      void api.resize({ width: 136, height: 156, anchorSide: 'edge', modeName: 'pill' });
     } else if (mode === 'bar') {
       void api.resize({ width: 432, height: hasRecordingAlert ? 248 : 192, anchorSide: 'edge', modeName: 'bar' });
     } else if (mode === 'replay') {
@@ -228,6 +236,16 @@ export default function App() {
           await loopback.start((samples) => {
             if (!alive || replayPlayingRef.current || Date.now() < suppressCaptureUntilRef.current) return;
             ring.pushFloat32Samples(samples);
+            if (trackerActiveRef.current && api.sendTrackerFallbackAudio) {
+              const pcmBytes = new Uint8Array(samples.length * 2);
+              for (let i = 0; i < samples.length; i++) {
+                const s = Math.max(-1, Math.min(1, samples[i]));
+                const v = Math.round(s * 32767);
+                pcmBytes[i * 2] = v & 0xff;
+                pcmBytes[i * 2 + 1] = (v >> 8) & 0xff;
+              }
+              api.sendTrackerFallbackAudio(pcmBytes);
+            }
           });
         }
       }
@@ -262,6 +280,53 @@ export default function App() {
       void api.setReplayRouting({ active: false });
     };
   }, []);
+
+  // Subscribe to live recitation tracker state & private error chime
+  useEffect(() => {
+    const api = window.correctorAPI;
+    if (!api) return;
+    let alive = true;
+
+    void api.getTrackerState?.().then((st) => {
+      if (!alive || !st) return;
+      setTrackerActive(Boolean(st.active));
+      setTrackerMistakeCount(st.position?.mistakes?.length || 0);
+    }).catch(() => {});
+
+    const unsubTrackerState = api.onTrackerState?.((st) => {
+      if (!alive || !st) return;
+      setTrackerActive(Boolean(st.active));
+      setTrackerMistakeCount(st.position?.mistakes?.length || 0);
+    });
+
+    const unsubTrackerAlert = api.onTrackerMistakeAlert?.(() => {
+      if (!alive) return;
+      setTrackerAlertPulse(true);
+      playSoftTone(660, 110, 0.08);
+      window.setTimeout(() => {
+        if (alive) playSoftTone(880, 140, 0.08);
+      }, 115);
+      window.setTimeout(() => {
+        if (alive) setTrackerAlertPulse(false);
+      }, 1600);
+    });
+
+    const unsubTrackerSave = api.onTrackerSaveResult?.((res) => {
+      if (!alive || !res) return;
+      if (res.ok && res.written > 0) {
+        flashStatus(`تم حفظ ${res.written} تظليل خطأ في مصحف الطالب`, 4200);
+      } else if (!res.ok && res.error) {
+        flashStatus(res.error, 4000);
+      }
+    });
+
+    return () => {
+      alive = false;
+      if (unsubTrackerState) unsubTrackerState();
+      if (unsubTrackerAlert) unsubTrackerAlert();
+      if (unsubTrackerSave) unsubTrackerSave();
+    };
+  }, [flashStatus]);
 
   // Warm up microphone pipeline once on boot (auto-defaults to Voicemeeter Out B1 or saved choice)
   useEffect(() => {
@@ -1003,7 +1068,7 @@ export default function App() {
             )}
           </button>
 
-          {/* Expand / Counter + Instant Replay Row */}
+          {/* Expand / Counter + Instant Replay + Tracker Row */}
           <div className="hud-no-drag w-full flex items-center gap-1">
             <button
               type="button"
@@ -1012,6 +1077,25 @@ export default function App() {
               className="w-6 h-6 shrink-0 rounded-xl bg-amber-400/15 hover:bg-amber-400/30 border border-amber-400/30 text-amber-300 flex items-center justify-center transition-colors"
             >
               <AudioLines size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={() => void window.correctorAPI?.trackerToggle?.({ student: selectedStudent })}
+              title="متتبع التسميع (G2)"
+              className={`relative w-6 h-6 shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
+                trackerAlertPulse
+                  ? 'bg-rose-500/35 border-rose-400 text-rose-100 animate-pulse'
+                  : trackerActive
+                    ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                    : 'bg-white/10 hover:bg-white/20 border-white/15 text-slate-300'
+              }`}
+            >
+              <BookOpen size={11} />
+              {trackerActive && trackerMistakeCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[13px] h-[13px] px-0.5 rounded-full bg-rose-500 text-white text-[8px] font-bold flex items-center justify-center">
+                  {trackerMistakeCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -1631,6 +1715,25 @@ export default function App() {
                 )}
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => void window.correctorAPI?.trackerToggle?.({ student: selectedStudent })}
+              className={`relative p-1.5 rounded-lg transition-colors ${
+                trackerAlertPulse
+                  ? 'bg-rose-500/35 text-rose-100 animate-pulse'
+                  : trackerActive
+                    ? 'bg-emerald-500/25 text-emerald-300'
+                    : 'bg-white/5 hover:bg-white/15 text-slate-300'
+              }`}
+              title="متتبع التسميع (G2)"
+            >
+              <BookOpen size={14} />
+              {trackerActive && trackerMistakeCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-rose-500 text-white text-[8px] font-bold flex items-center justify-center">
+                  {trackerMistakeCount}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => openReplayBar(false)}

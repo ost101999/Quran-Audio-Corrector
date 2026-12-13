@@ -1,0 +1,333 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { createQuranAsrBridge } = require('./quran-asr-bridge');
+const { writeMistakesToPdf } = require('./pdf-mistake-writer');
+
+function unpackAsarPath(p) {
+    return String(p || '').replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+}
+
+function pcm16HasSpeech(bytes, threshold = 0.005) {
+    if (!bytes || bytes.length < 320) return false;
+    const sampleCount = Math.floor(bytes.length / 2);
+    let sumSq = 0;
+    const step = Math.max(1, Math.floor(sampleCount / 400));
+    let count = 0;
+    for (let i = 0; i < sampleCount; i += step) {
+        const lo = bytes[i * 2];
+        const hi = bytes[i * 2 + 1];
+        let val = (hi << 8) | lo;
+        if (val & 0x8000) val -= 0x10000;
+        const f = val / 32768.0;
+        sumSq += f * f;
+        count++;
+    }
+    return count > 0 && Math.sqrt(sumSq / count) >= threshold;
+}
+
+function createTrackerController({
+    baseDir,
+    onStateChange,
+    onMistakeAlert,
+    onSaveReport,
+    beforePdfWrite,
+}) {
+    const WINDOW_BYTES = 24000 * 2 * 2.8; // 2.8 seconds @ 24kHz mono PCM16
+    const MAX_RING_BYTES = 24000 * 2 * 4;
+
+    let quranData = null;
+    let wordIndex = null;
+    let trackerEngineMod = null;
+    let session = null;
+    let asrBridge = null;
+
+    let active = false;
+    let currentStudent = { id: '', name: '', sourcePdfPath: '' };
+    let asrStatus = { state: 'stopped', device: '', loadMs: 0, error: '' };
+    let ringChunks = [];
+    let ringByteLen = 0;
+    let pollTimer = null;
+    let lastSpeechChunkAt = 0;
+    let lastSubmittedAt = 0;
+
+    const ensureDataAndEngine = async () => {
+        if (!quranData) {
+            const jsonPath = unpackAsarPath(path.join(baseDir, 'core', 'quran-pages.json'));
+            quranData = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+        }
+        if (!trackerEngineMod) {
+            const engPath = unpackAsarPath(path.join(baseDir, 'core', 'quran-tracker-engine.mjs'));
+            trackerEngineMod = await import(pathToFileURL(engPath).href);
+        }
+        if (!wordIndex) {
+            wordIndex = trackerEngineMod.buildQuranWordIndex(quranData);
+        }
+    };
+
+    const getSnapshotState = () => {
+        const pos = session ? session.getPositionState() : {
+            locked: false,
+            cursorIdx: 0,
+            page: 1,
+            surah: 1,
+            ayah: 1,
+            wordIdx: 0,
+            totalWordsInAyah: 1,
+            uthmaniWord: '',
+            mistakes: [],
+        };
+        return {
+            active,
+            asrStatus: { ...asrStatus },
+            student: { ...currentStudent },
+            position: pos,
+        };
+    };
+
+    const emitState = () => {
+        if (onStateChange) onStateChange(getSnapshotState());
+    };
+
+    const clearAudioRing = () => {
+        ringChunks = [];
+        ringByteLen = 0;
+        lastSpeechChunkAt = 0;
+        lastSubmittedAt = 0;
+    };
+
+    const getRecentWindowBytes = () => {
+        if (ringByteLen === 0) return null;
+        const merged = Buffer.concat(ringChunks, ringByteLen);
+        if (merged.length <= WINDOW_BYTES) return merged;
+        return merged.subarray(merged.length - WINDOW_BYTES);
+    };
+
+    const runAsrCycle = () => {
+        if (!active || !asrBridge || !asrBridge.isReady() || asrBridge.isBusy() || !session) return;
+        if (lastSpeechChunkAt === 0 || lastSpeechChunkAt <= lastSubmittedAt - 150) return;
+        const winBytes = getRecentWindowBytes();
+        if (!winBytes || winBytes.length < 24000 * 2 * 0.6) return;
+
+        lastSubmittedAt = Date.now();
+        asrBridge.submitAudioWindow({
+            pcm16Bytes: winBytes,
+            sampleRate: 24000,
+            prompt: session.getPromptContext(),
+        });
+    };
+
+    const start = async ({ student, startPage, startSurah } = {}) => {
+        await ensureDataAndEngine();
+        if (student) {
+            currentStudent = {
+                id: student.id || '',
+                name: student.name || '',
+                sourcePdfPath: student.sourcePdfPath || '',
+            };
+        }
+
+        if (!session || !active) {
+            session = new trackerEngineMod.QuranTrackerSession(wordIndex, {
+                startPage: Number.isInteger(startPage) ? startPage : undefined,
+                startSurah: Number.isInteger(startSurah) ? startSurah : undefined,
+            });
+        }
+
+        clearAudioRing();
+        active = true;
+
+        if (!asrBridge) {
+            asrBridge = createQuranAsrBridge({
+                baseDir,
+                onStatus: (st) => {
+                    asrStatus = st;
+                    emitState();
+                },
+                onTranscript: (tr) => {
+                    if (!active || !session || tr.silent || !tr.text) return;
+                    const res = session.processTranscript(tr.text, Date.now());
+                    emitState();
+                    if (res.newMistake && onMistakeAlert) {
+                        onMistakeAlert(res.newMistake, getSnapshotState());
+                    }
+                },
+                onError: () => {
+                    emitState();
+                },
+            });
+        }
+
+        asrBridge.start();
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(runAsrCycle, 900);
+        emitState();
+        return getSnapshotState();
+    };
+
+    const stop = async ({ saveToPdf = true } = {}) => {
+        const wasActive = active;
+        active = false;
+        if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+        if (asrBridge) {
+            asrBridge.stop();
+        }
+        clearAudioRing();
+
+        let saveResult = { ok: true, written: 0 };
+        if (wasActive && saveToPdf && session && currentStudent.sourcePdfPath) {
+            const activeMistakes = session.getActiveMistakes();
+            if (activeMistakes.length > 0) {
+                try {
+                    if (beforePdfWrite) {
+                        await beforePdfWrite(currentStudent.sourcePdfPath);
+                    }
+                    saveResult = await writeMistakesToPdf({
+                        sourcePdfPath: currentStudent.sourcePdfPath,
+                        mistakes: activeMistakes,
+                    });
+                } catch (err) {
+                    saveResult = { ok: false, written: 0, error: err?.message || 'تعذر حفظ التظليل' };
+                }
+                if (onSaveReport) onSaveReport(saveResult, activeMistakes);
+            }
+        }
+
+        emitState();
+        return { state: getSnapshotState(), saveResult };
+    };
+
+    const pushAudioChunk = (chunkBytes) => {
+        if (!active || !chunkBytes || chunkBytes.length === 0) return;
+        const buf = Buffer.isBuffer(chunkBytes) ? Buffer.from(chunkBytes) : Buffer.from(chunkBytes);
+        ringChunks.push(buf);
+        ringByteLen += buf.length;
+
+        while (ringByteLen > MAX_RING_BYTES && ringChunks.length > 1) {
+            const dropped = ringChunks.shift();
+            ringByteLen -= dropped.length;
+        }
+
+        if (pcm16HasSpeech(buf)) {
+            lastSpeechChunkAt = Date.now();
+        }
+    };
+
+    const updateStudent = (student) => {
+        currentStudent = {
+            id: student?.id || '',
+            name: student?.name || '',
+            sourcePdfPath: student?.sourcePdfPath || '',
+        };
+        if (active) emitState();
+    };
+
+    const getSurahs = async () => {
+        await ensureDataAndEngine();
+        return quranData.surahs;
+    };
+
+    const getPage = async (pageNum) => {
+        await ensureDataAndEngine();
+        const p = Math.max(1, Math.min(604, Math.trunc(Number(pageNum) || 1)));
+        const pageData = quranData.pages[p - 1];
+        const firstWordIdx = wordIndex.pageStartIdx.get(p) ?? 0;
+        let runningFlat = firstWordIdx;
+        const ayahsWithWords = pageData.ayahs.map(a => {
+            const tokens = String(a.t || '').trim().split(/\s+/).filter(Boolean);
+            const words = [];
+            for (const uthmani of tokens) {
+                const isWord = Boolean(trackerEngineMod.normalizeArabicToken(uthmani));
+                if (isWord && runningFlat < wordIndex.words.length) {
+                    const entry = wordIndex.words[runningFlat];
+                    words.push({
+                        uthmani,
+                        wIdx: entry.wordIdx,
+                        flatIdx: entry.idx,
+                        isMark: false,
+                    });
+                    runningFlat++;
+                } else {
+                    words.push({
+                        uthmani,
+                        wIdx: -1,
+                        flatIdx: null,
+                        isMark: true,
+                    });
+                }
+            }
+            return {
+                surah: a.s,
+                ayah: a.a,
+                words,
+            };
+        });
+        return {
+            page: p,
+            surahs: quranData.surahs,
+            ayahs: ayahsWithWords,
+        };
+    };
+
+    const setManualSurah = async (surah) => {
+        await ensureDataAndEngine();
+        if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
+        session.setManualSurah(surah);
+        emitState();
+        return getSnapshotState();
+    };
+
+    const setManualPage = async (page) => {
+        await ensureDataAndEngine();
+        if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
+        session.setManualPage(page);
+        emitState();
+        return getSnapshotState();
+    };
+
+    const jumpToWord = async (flatIdx) => {
+        await ensureDataAndEngine();
+        if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
+        session.jumpToWordIdx(flatIdx, true);
+        emitState();
+        return getSnapshotState();
+    };
+
+    const setAutoDetect = async () => {
+        await ensureDataAndEngine();
+        if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
+        session.setAutoDetectMode();
+        emitState();
+        return getSnapshotState();
+    };
+
+    const dismissMistake = (mistakeId) => {
+        if (!session) return false;
+        const ok = session.dismissMistake(mistakeId);
+        if (ok) emitState();
+        return ok;
+    };
+
+    return {
+        start,
+        stop,
+        pushAudioChunk,
+        updateStudent,
+        isActive: () => active,
+        getSnapshotState,
+        getSurahs,
+        getPage,
+        setManualSurah,
+        setManualPage,
+        jumpToWord,
+        setAutoDetect,
+        dismissMistake,
+    };
+}
+
+module.exports = {
+    createTrackerController,
+};

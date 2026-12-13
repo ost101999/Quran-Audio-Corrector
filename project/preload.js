@@ -3,10 +3,13 @@ const { contextBridge, ipcRenderer } = require('electron');
 const modeArg = process.argv.find(a => a.startsWith('--hud-mode='));
 const rawMode = modeArg ? modeArg.split('=')[1] : 'bar';
 const initialMode = rawMode === 'pill' ? 'pill' : (rawMode === 'replay' ? 'replay' : 'bar');
+const windowArg = process.argv.find(a => a.startsWith('--hud-window='));
+const windowRole = windowArg && windowArg.split('=')[1] === 'tracker' ? 'tracker' : 'hud';
 
 contextBridge.exposeInMainWorld('correctorAPI', {
     platform: process.platform,
     initialMode,
+    windowRole,
     resize: (bounds) => ipcRenderer.invoke('hud:resize', bounds),
     snapEdge: () => ipcRenderer.invoke('hud:snap-edge'),
     getHudState: () => ipcRenderer.invoke('hud:get-state'),
@@ -26,6 +29,32 @@ contextBridge.exposeInMainWorld('correctorAPI', {
         const handler = (_event, status) => cb(status);
         ipcRenderer.on('student-audio:status', handler);
         return () => ipcRenderer.removeListener('student-audio:status', handler);
+    },
+    trackerToggle: (payload) => ipcRenderer.invoke('tracker:toggle', payload),
+    getTrackerState: () => ipcRenderer.invoke('tracker:get-state'),
+    getTrackerSurahs: () => ipcRenderer.invoke('tracker:get-surahs'),
+    getTrackerPage: (page) => ipcRenderer.invoke('tracker:get-page', page),
+    trackerSetSurah: (surah) => ipcRenderer.invoke('tracker:set-surah', surah),
+    trackerSetPage: (page) => ipcRenderer.invoke('tracker:set-page', page),
+    trackerJumpToWord: (flatIdx) => ipcRenderer.invoke('tracker:jump-word', flatIdx),
+    trackerSetAuto: () => ipcRenderer.invoke('tracker:set-auto'),
+    trackerDismissMistake: (mistakeId) => ipcRenderer.invoke('tracker:dismiss-mistake', mistakeId),
+    trackerOpenReplay: () => ipcRenderer.invoke('tracker:open-replay'),
+    sendTrackerFallbackAudio: (pcmBytes) => ipcRenderer.send('tracker:fallback-audio', pcmBytes),
+    onTrackerState: (cb) => {
+        const handler = (_event, state) => cb(state);
+        ipcRenderer.on('tracker:state', handler);
+        return () => ipcRenderer.removeListener('tracker:state', handler);
+    },
+    onTrackerMistakeAlert: (cb) => {
+        const handler = (_event, mistake) => cb(mistake);
+        ipcRenderer.on('tracker:mistake-alert', handler);
+        return () => ipcRenderer.removeListener('tracker:mistake-alert', handler);
+    },
+    onTrackerSaveResult: (cb) => {
+        const handler = (_event, res) => cb(res);
+        ipcRenderer.on('tracker:save-result', handler);
+        return () => ipcRenderer.removeListener('tracker:save-result', handler);
     },
     listStudents: () => ipcRenderer.invoke('hud:list-students'),
     detectActiveStudent: () => ipcRenderer.invoke('hud:detect-active-student'),

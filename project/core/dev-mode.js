@@ -16,6 +16,11 @@ const ENGINE_FILES = [
   'core/student-audio-bridge.js',
   'core/win-audio-bridge.cs',
   'core/mac-zoom-bridge.swift',
+  'core/quran-asr-bridge.js',
+  'core/quran-asr-worker.py',
+  'core/quran-tracker-engine.mjs',
+  'core/pdf-mistake-writer.js',
+  'core/tracker-controller.js',
   'core/win-pdf-detector.ps1',
 ];
 

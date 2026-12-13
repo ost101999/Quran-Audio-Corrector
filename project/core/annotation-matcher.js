@@ -166,6 +166,8 @@ async function extractPdfAnnotations(pdfDocOrBytes, { pageNumbers = null } = {})
             if (!rect || rect.length < 4) continue;
 
             const color = parsePdfNumberArray(obj.get(PDFName.of('C')));
+            const titleAuthor = pdfObjToString(obj.get(PDFName.of('T'))).trim();
+            const isTrackerMistake = titleAuthor === 'QuranTracker';
             const createdAtMs = parsePdfDate(obj.get(PDFName.of('CreationDate')));
             const updatedAtMs = parsePdfDate(obj.get(PDFName.of('M')));
             const timestampMs = createdAtMs ?? updatedAtMs;
@@ -178,6 +180,7 @@ async function extractPdfAnnotations(pdfDocOrBytes, { pageNumbers = null } = {})
                 rect,
                 color,
                 isYellow: isYellowRgb(color),
+                isTrackerMistake,
                 createdAtMs,
                 updatedAtMs,
                 timestampMs,
@@ -211,7 +214,7 @@ function matchClipsToAnnotations(clips = [], annotations = [], { sessionStartedA
     });
 
     if (validClips.length === 0) {
-        const unmatchedNewAnnotations = candidates.filter(a => a.isYellow);
+        const unmatchedNewAnnotations = candidates.filter(a => a.isYellow || a.isTrackerMistake);
         return { markers: [], unmatchedClips: [], unmatchedNewAnnotations };
     }
 
@@ -248,6 +251,7 @@ function matchClipsToAnnotations(clips = [], annotations = [], { sessionStartedA
         const mid = (start + end) / 2;
 
         candidates.forEach((annot, aIdx) => {
+            if (annot.isTrackerMistake) return;
             const ts = annot.timestampMs;
             // Allow drawing highlight slightly before recording or up to 90s after stopping recording
             if (ts < start - 60000 || ts > end + 120000) return;
@@ -298,7 +302,7 @@ function matchClipsToAnnotations(clips = [], annotations = [], { sessionStartedA
 
     const manualMarkers = markers.filter(m => m.source === 'manual');
     const unmatchedNewAnnotations = candidates.filter((annot, idx) => {
-        if (usedAnnots.has(idx) || !annot.isYellow) return false;
+        if (usedAnnots.has(idx) || (!annot.isYellow && !annot.isTrackerMistake)) return false;
         return !manualMarkers.some(m => (
             m.pdfPage === annot.pdfPage &&
             Math.hypot((m.xPercent || 0) - (annot.xPercent || 0), (m.yPercent || 0) - (annot.yPercent || 0)) < 6

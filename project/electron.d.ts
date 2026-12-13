@@ -5,6 +5,7 @@ declare global {
     correctorAPI: {
       platform: string;
       initialMode: 'pill' | 'bar' | 'replay';
+      windowRole?: 'hud' | 'tracker';
       resize: (bounds: { width: number; height: number; anchorSide?: 'edge' | 'center'; modeName?: 'pill' | 'bar' | 'replay' | 'review' }) => Promise<{ ok: boolean }>;
       snapEdge: () => Promise<{ ok: boolean; side?: 'left' | 'right' }>;
       getHudState: () => Promise<{ micDeviceId?: string; micLabel?: string; callSinkDeviceId?: string; callSinkLabel?: string; mode?: 'pill' | 'bar' }>;
@@ -17,6 +18,20 @@ declare global {
       setReplayRouting: (payload: { active: boolean; isolateLocalMonitoring?: boolean }) => Promise<{ ok: boolean }>;
       onStudentAudioChunk: (cb: (chunk: Uint8Array) => void) => () => void;
       onStudentAudioStatus: (cb: (status: { mode: string; state: string; pid: number; vmAvailable: boolean }) => void) => () => void;
+      trackerToggle?: (payload?: { student?: { id: string; name: string; sourcePdfPath: string } }) => Promise<any>;
+      getTrackerState?: () => Promise<any>;
+      getTrackerSurahs?: () => Promise<Array<{ id: number; name: string; ayahCount: number; startPage: number }>>;
+      getTrackerPage?: (page: number) => Promise<any>;
+      trackerSetSurah?: (surah: number) => Promise<any>;
+      trackerSetPage?: (page: number) => Promise<any>;
+      trackerJumpToWord?: (flatIdx: number) => Promise<any>;
+      trackerSetAuto?: () => Promise<any>;
+      trackerDismissMistake?: (mistakeId: string) => Promise<boolean>;
+      trackerOpenReplay?: () => Promise<{ ok: boolean }>;
+      sendTrackerFallbackAudio?: (pcmBytes: Uint8Array) => void;
+      onTrackerState?: (cb: (state: any) => void) => () => void;
+      onTrackerMistakeAlert?: (cb: (mistake: any) => void) => () => void;
+      onTrackerSaveResult?: (cb: (res: { ok: boolean; written: number; error?: string }) => void) => () => void;
       listStudents: () => Promise<Array<{ id: string; name: string; academy: string; sourcePdfPath: string }>>;
       detectActiveStudent: () => Promise<{
         detected: { studentId: string; studentName: string; sourcePdfPath: string; detectedTitle: string } | null;

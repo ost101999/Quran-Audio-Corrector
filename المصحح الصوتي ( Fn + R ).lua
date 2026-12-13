@@ -104,9 +104,26 @@ local function triggerStudentReplay()
     launchCorrector()
 end
 
+local function triggerRecitationTracker()
+    local pid = readPidFile(HUD_PID_PATH)
+    if pid and hs.fs.attributes(HUD_SOCK_PATH) then
+        local task = hs.task.new("/bin/sh", function(exitCode)
+            if exitCode ~= 0 then
+                launchCorrector()
+            end
+        end, { "-c", string.format("printf 'toggle-tracker\\n' | /usr/bin/nc -U -w 1 %q", HUD_SOCK_PATH) })
+        if task and task:start() then
+            return
+        end
+    end
+
+    launchCorrector()
+end
+
 _G.toggleAudioCorrector = toggleAudioCorrector
 _G.triggerAudioRecord = triggerAudioRecord
 _G.triggerStudentReplay = triggerStudentReplay
+_G.triggerRecitationTracker = triggerRecitationTracker
 
 if _G.toggleAudioCorrectorTap then
     _G.toggleAudioCorrectorTap:stop()
@@ -157,6 +174,30 @@ _G.toggleStudentReplayTap = hs.eventtap.new({ hs.eventtap.event.types.keyDown },
 end)
 
 _G.toggleStudentReplayTap:start()
+
+if _G.toggleRecitationTrackerTap then
+    _G.toggleRecitationTrackerTap:stop()
+end
+
+_G.toggleRecitationTrackerTap = hs.eventtap.new({ hs.eventtap.event.types.keyDown }, function(event)
+    if event:getKeyCode() ~= 17 then -- T key
+        return false
+    end
+
+    local flags = event:getFlags()
+    if not flags.fn or flags.cmd or flags.shift or flags.alt or flags.ctrl then
+        return false
+    end
+
+    if event:getProperty(hs.eventtap.event.properties.keyboardEventAutorepeat) ~= 0 then
+        return true
+    end
+
+    hs.timer.doAfter(0, triggerRecitationTracker)
+    return true
+end)
+
+_G.toggleRecitationTrackerTap:start()
 
 if _G.audioCorrectorRecordKeyTap then
     _G.audioCorrectorRecordKeyTap:stop()

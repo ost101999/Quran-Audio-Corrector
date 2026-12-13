@@ -36,18 +36,22 @@ const {
 } = require('./core/publisher');
 
 let mainWindow = null;
+let trackerWindow = null;
 let tray = null;
 let devModeController = null;
 const loadLiveCore = (relPath) => devModeController ? devModeController.requireModule(relPath) : require(relPath);
 let isQuitting = false;
 let lastKnownDetectedPdf = '';
+let lastActiveStudent = { id: '', name: '', sourcePdfPath: '' };
 let preReviewBounds = null;
 let preReplayBounds = null;
 let currentLogicalMode = 'bar';
 let hiddenBeforeReplay = false;
 let studentAudioBridge = null;
+let trackerController = null;
 let hudCommandServer = null;
 let moveSaveTimer = null;
+let trackerBoundsTimer = null;
 let barMovedSinceExpand = false;
 let suppressMoveUntil = 0;
 let winPdfWorker = null;
@@ -402,7 +406,7 @@ function createWindow() {
     const savedMode = savedHud?.mode === 'pill' ? 'pill' : 'bar';
     const initialMode = forceReplayArg ? 'replay' : savedMode;
     currentLogicalMode = initialMode;
-    const initW = initialMode === 'pill' ? 128 : 432;
+    const initW = initialMode === 'pill' ? 136 : 432;
     const initH = initialMode === 'pill' ? 156 : (initialMode === 'replay' ? 112 : 192);
     const startX = initialMode === 'pill' && Number.isFinite(Number(savedHud?.pillPos?.x))
         ? savedHud.pillPos.x
@@ -651,7 +655,137 @@ function createMacAppMenu() {
     Menu.setApplicationMenu(menu);
 }
 
+function ensureTrackerWindow() {
+    if (trackerWindow && !trackerWindow.isDestroyed()) return trackerWindow;
+
+    const savedHud = loadHudState();
+    const savedTB = savedHud?.trackerBounds || {};
+    const primary = screen.getPrimaryDisplay().workArea;
+    const width = Math.max(340, Math.min(Number(savedTB.width) || 440, primary.width - 40));
+    const height = Math.max(440, Math.min(Number(savedTB.height) || 640, primary.height - 40));
+    const defaultX = primary.x + 24;
+    const defaultY = primary.y + Math.round((primary.height - height) / 2);
+    const pos = clampHudCoordinates(
+        Number.isFinite(Number(savedTB.x)) ? savedTB.x : defaultX,
+        Number.isFinite(Number(savedTB.y)) ? savedTB.y : defaultY,
+        width,
+        height
+    );
+
+    trackerWindow = new BrowserWindow({
+        width,
+        height,
+        x: pos.x,
+        y: pos.y,
+        minWidth: 340,
+        minHeight: 420,
+        title: 'متتبع التسميع',
+        icon: path.join(__dirname, '.icons', process.platform === 'win32' ? 'app-icon.ico' : 'app-icon.png'),
+        frame: false,
+        transparent: true,
+        alwaysOnTop: true,
+        resizable: true,
+        hasShadow: false,
+        skipTaskbar: true,
+        show: false,
+        webPreferences: {
+            preload: path.join(__dirname, 'preload.js'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            backgroundThrottling: false,
+            additionalArguments: ['--hud-window=tracker'],
+        },
+    });
+    trackerWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    if (process.platform === 'darwin') trackerWindow.setAlwaysOnTop(true, 'floating');
+    else trackerWindow.setAlwaysOnTop(true, 'screen-saver');
+
+    const saveTrackerBounds = () => {
+        if (!trackerWindow || trackerWindow.isDestroyed()) return;
+        const b = trackerWindow.getBounds();
+        saveHudState({ trackerBounds: { x: b.x, y: b.y, width: b.width, height: b.height } });
+    };
+
+    trackerWindow.on('moved', () => {
+        if (trackerBoundsTimer) clearTimeout(trackerBoundsTimer);
+        trackerBoundsTimer = setTimeout(saveTrackerBounds, 250);
+    });
+    trackerWindow.on('resized', () => {
+        if (trackerBoundsTimer) clearTimeout(trackerBoundsTimer);
+        trackerBoundsTimer = setTimeout(saveTrackerBounds, 250);
+    });
+    trackerWindow.on('close', (ev) => {
+        saveTrackerBounds();
+        if (!isQuitting) {
+            ev.preventDefault();
+            if (trackerController?.isActive()) {
+                void stopTrackerSession();
+            } else if (trackerWindow && !trackerWindow.isDestroyed()) {
+                trackerWindow.hide();
+            }
+        }
+    });
+
+    const devUrl = devModeController?.getOverrideStartUrl?.() || process.env.VITE_DEV_SERVER_URL;
+    if (devUrl) {
+        trackerWindow.loadURL(devUrl);
+    } else {
+        trackerWindow.loadFile(path.join(__dirname, 'dist', 'index.html'));
+    }
+    return trackerWindow;
+}
+
+function showTrackerWindowInactive() {
+    const win = ensureTrackerWindow();
+    if (!win || win.isDestroyed()) return;
+    if (win.webContents.isLoading()) {
+        win.once('ready-to-show', () => {
+            if (win && !win.isDestroyed()) {
+                win.setSkipTaskbar(true);
+                win.showInactive();
+            }
+        });
+    } else {
+        win.setSkipTaskbar(true);
+        win.showInactive();
+    }
+}
+
+async function startTrackerSession(studentPayload) {
+    if (!trackerController) return null;
+    if (studentPayload) {
+        lastActiveStudent = {
+            id: studentPayload.id || '',
+            name: studentPayload.name || '',
+            sourcePdfPath: studentPayload.sourcePdfPath || '',
+        };
+    }
+    showTrackerWindowInactive();
+    return trackerController.start({ student: lastActiveStudent });
+}
+
+async function stopTrackerSession() {
+    if (trackerWindow && !trackerWindow.isDestroyed()) {
+        trackerWindow.hide();
+    }
+    if (!trackerController) return null;
+    return trackerController.stop({ saveToPdf: true });
+}
+
+async function toggleTrackerSession(studentPayload) {
+    if (trackerController?.isActive()) {
+        return stopTrackerSession();
+    }
+    return startTrackerSession(studentPayload);
+}
+
 function registerShortcuts() {
+    try {
+        globalShortcut.register('F18', () => {
+            void toggleTrackerSession();
+        });
+    } catch { /* ignore shortcut collision */ }
+
     try {
         globalShortcut.register('F19', () => {
             summonReplayHud();
@@ -728,6 +862,8 @@ function startHudCommandServer() {
                 const cmd = raw.trim();
                 if (cmd === 'toggle-replay') {
                     summonReplayHud();
+                } else if (cmd === 'toggle-tracker') {
+                    void toggleTrackerSession();
                 } else if (cmd === 'toggle-hud') {
                     toggleHudVisibility();
                 } else if (cmd === 'show') {
@@ -763,6 +899,8 @@ if (!gotSingleInstanceLock) {
     app.on('second-instance', (_event, argv) => {
         if (Array.isArray(argv) && argv.includes('--hud-mode=replay')) {
             summonReplayHud();
+        } else if (Array.isArray(argv) && argv.includes('--hud-mode=tracker')) {
+            void toggleTrackerSession();
         } else {
             showHudWindow();
         }
@@ -794,12 +932,42 @@ if (!gotSingleInstanceLock) {
         createTray();
         registerShortcuts();
         startHudCommandServer();
+        trackerController = loadLiveCore('./core/tracker-controller').createTrackerController({
+            baseDir: __dirname,
+            beforePdfWrite: async (pdfPath) => {
+                await triggerAutoSavePdfViewer(pdfPath);
+            },
+            onStateChange: (state) => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send('tracker:state', state);
+                }
+                if (trackerWindow && !trackerWindow.isDestroyed()) {
+                    trackerWindow.webContents.send('tracker:state', state);
+                }
+            },
+            onMistakeAlert: (mistake) => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send('tracker:mistake-alert', mistake);
+                }
+                if (trackerWindow && !trackerWindow.isDestroyed()) {
+                    trackerWindow.webContents.send('tracker:mistake-alert', mistake);
+                }
+            },
+            onSaveReport: (res) => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send('tracker:save-result', res);
+                }
+            },
+        });
         studentAudioBridge = loadLiveCore('./core/student-audio-bridge').createStudentAudioBridge({
             userDataDir: app.getPath('userData'),
             baseDir: __dirname,
             onAudioChunk: (chunk) => {
                 if (mainWindow && !mainWindow.isDestroyed()) {
                     mainWindow.webContents.send('student-audio:chunk', chunk);
+                }
+                if (trackerController && trackerController.isActive()) {
+                    trackerController.pushAudioChunk(chunk);
                 }
             },
             onStatus: (st) => {
@@ -810,6 +978,9 @@ if (!gotSingleInstanceLock) {
         });
         void studentAudioBridge.start();
         registerAppUpdates({ app, ipcMain, shell, dialog, getMainWindow: () => mainWindow });
+        if (process.argv.includes('--hud-mode=tracker')) {
+            void toggleTrackerSession();
+        }
     });
     if (process.platform !== 'win32') {
         process.on('SIGUSR1', () => {
@@ -841,6 +1012,14 @@ app.on('will-quit', () => {
             fs.unlinkSync(HUD_PID_PATH);
         }
     } catch { /* ignore */ }
+    if (trackerController) {
+        try { void trackerController.stop({ saveToPdf: false }); } catch { /* ignore */ }
+        trackerController = null;
+    }
+    if (trackerWindow && !trackerWindow.isDestroyed()) {
+        try { trackerWindow.destroy(); } catch { /* ignore */ }
+        trackerWindow = null;
+    }
     if (studentAudioBridge) {
         try { studentAudioBridge.stop(); } catch { /* ignore */ }
         studentAudioBridge = null;
@@ -1031,6 +1210,53 @@ ipcMain.handle('student-audio:set-replay-routing', (_event, payload) => {
     return { ok };
 });
 
+ipcMain.handle('tracker:toggle', async (_event, payload) => {
+    return toggleTrackerSession(payload?.student);
+});
+
+ipcMain.handle('tracker:get-state', () => {
+    return trackerController ? trackerController.getSnapshotState() : null;
+});
+
+ipcMain.handle('tracker:get-surahs', async () => {
+    return trackerController ? trackerController.getSurahs() : [];
+});
+
+ipcMain.handle('tracker:get-page', async (_event, page) => {
+    return trackerController ? trackerController.getPage(page) : null;
+});
+
+ipcMain.handle('tracker:set-surah', async (_event, surah) => {
+    return trackerController ? trackerController.setManualSurah(surah) : null;
+});
+
+ipcMain.handle('tracker:set-page', async (_event, page) => {
+    return trackerController ? trackerController.setManualPage(page) : null;
+});
+
+ipcMain.handle('tracker:jump-word', async (_event, flatIdx) => {
+    return trackerController ? trackerController.jumpToWord(flatIdx) : null;
+});
+
+ipcMain.handle('tracker:set-auto', async () => {
+    return trackerController ? trackerController.setAutoDetect() : null;
+});
+
+ipcMain.handle('tracker:dismiss-mistake', (_event, mistakeId) => {
+    return trackerController ? trackerController.dismissMistake(mistakeId) : false;
+});
+
+ipcMain.handle('tracker:open-replay', () => {
+    summonReplayHud();
+    return { ok: true };
+});
+
+ipcMain.on('tracker:fallback-audio', (_event, pcmBytes) => {
+    if (trackerController && trackerController.isActive()) {
+        trackerController.pushAudioChunk(pcmBytes);
+    }
+});
+
 ipcMain.handle('hud:list-students', () => {
     const store = loadLiveCore('./core/session-store');
     const students = store.getQuranTrackerStudents();
@@ -1053,11 +1279,27 @@ ipcMain.handle('hud:detect-active-student', async () => {
     const store = loadLiveCore('./core/session-store');
     const match = store.matchWindowTitleToStudent(detected.title, detected.filePath);
     if (match?.sourcePdfPath) lastKnownDetectedPdf = match.sourcePdfPath;
+    if (match?.studentName) {
+        lastActiveStudent = {
+            id: match.studentId || '',
+            name: match.studentName,
+            sourcePdfPath: match.sourcePdfPath || '',
+        };
+        trackerController?.updateStudent(lastActiveStudent);
+    }
     return { detected: match, foreground: detected.foreground, rawTitle: detected.title };
 });
 
 ipcMain.handle('session:load-or-create', (_event, payload) => {
     const store = loadLiveCore('./core/session-store');
+    if (payload?.studentName && payload.studentName !== 'في انتظار فتح مصحف...') {
+        lastActiveStudent = {
+            id: payload.studentId || '',
+            name: payload.studentName,
+            sourcePdfPath: payload.sourcePdfPath || lastKnownDetectedPdf || '',
+        };
+        trackerController?.updateStudent(lastActiveStudent);
+    }
     return store.loadOrCreateSession({
         studentId: payload?.studentId || '',
         studentName: payload?.studentName || 'طالب بدون اسم',
