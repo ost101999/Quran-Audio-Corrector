@@ -8,7 +8,7 @@ function unpackAsarPath(p) {
     return String(p || '').replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
 }
 
-function pcm16HasSpeech(bytes, threshold = 0.005) {
+function pcm16HasSpeech(bytes, threshold = 0.002) {
     if (!bytes || bytes.length < 320) return false;
     const sampleCount = Math.floor(bytes.length / 2);
     let sumSq = 0;
@@ -33,8 +33,8 @@ function createTrackerController({
     onSaveReport,
     beforePdfWrite,
 }) {
-    const WINDOW_BYTES = 24000 * 2 * 2.8; // 2.8 seconds @ 24kHz mono PCM16
-    const MAX_RING_BYTES = 24000 * 2 * 4;
+    const WINDOW_BYTES = 24000 * 2 * 4.8; // 4.8 seconds @ 24kHz mono PCM16
+    const MAX_RING_BYTES = 24000 * 2 * 5.6;
 
     let quranData = null;
     let wordIndex = null;
@@ -48,6 +48,7 @@ function createTrackerController({
     let ringChunks = [];
     let ringByteLen = 0;
     let pollTimer = null;
+    let followupTimer = null;
     let lastSpeechChunkAt = 0;
     let lastSubmittedAt = 0;
 
@@ -94,6 +95,10 @@ function createTrackerController({
         ringByteLen = 0;
         lastSpeechChunkAt = 0;
         lastSubmittedAt = 0;
+        if (followupTimer) {
+            clearTimeout(followupTimer);
+            followupTimer = null;
+        }
     };
 
     const getRecentWindowBytes = () => {
@@ -113,7 +118,7 @@ function createTrackerController({
         asrBridge.submitAudioWindow({
             pcm16Bytes: winBytes,
             sampleRate: 24000,
-            prompt: session.getPromptContext(),
+            prompt: '',
         });
     };
 
@@ -145,14 +150,25 @@ function createTrackerController({
                     emitState();
                 },
                 onTranscript: (tr) => {
-                    if (!active || !session || tr.silent || !tr.text) return;
-                    const res = session.processTranscript(tr.text, Date.now());
-                    emitState();
-                    if (res.newMistake && onMistakeAlert) {
-                        onMistakeAlert(res.newMistake, getSnapshotState());
+                    if (active && session && !tr.silent && tr.text) {
+                        const res = session.processTranscript(tr.text, Date.now());
+                        emitState();
+                        if (res.newMistake && onMistakeAlert) {
+                            onMistakeAlert(res.newMistake, getSnapshotState());
+                        }
+                    }
+                    if (active && lastSpeechChunkAt > lastSubmittedAt + 40) {
+                        if (followupTimer) clearTimeout(followupTimer);
+                        followupTimer = setTimeout(() => {
+                            followupTimer = null;
+                            runAsrCycle();
+                        }, 20);
                     }
                 },
-                onError: () => {
+                onError: (err) => {
+                    if (err?.message) {
+                        asrStatus = { ...asrStatus, error: String(err.message) };
+                    }
                     emitState();
                 },
             });
@@ -160,7 +176,7 @@ function createTrackerController({
 
         asrBridge.start();
         if (pollTimer) clearInterval(pollTimer);
-        pollTimer = setInterval(runAsrCycle, 900);
+        pollTimer = setInterval(runAsrCycle, 350);
         emitState();
         return getSnapshotState();
     };
@@ -171,6 +187,10 @@ function createTrackerController({
         if (pollTimer) {
             clearInterval(pollTimer);
             pollTimer = null;
+        }
+        if (followupTimer) {
+            clearTimeout(followupTimer);
+            followupTimer = null;
         }
         if (asrBridge) {
             asrBridge.stop();
@@ -291,7 +311,7 @@ function createTrackerController({
     const jumpToWord = async (flatIdx) => {
         await ensureDataAndEngine();
         if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
-        session.jumpToWordIdx(flatIdx, true);
+        session.jumpToWordIdx(flatIdx, true, true);
         emitState();
         return getSnapshotState();
     };

@@ -64,9 +64,10 @@ test('normalizeArabicToken and toPhoneticSkeleton unify Uthmani forms without ma
     toPhoneticSkeleton(normalizeArabicToken('لكم'))
   );
 
-  // Muqattaat and Uthmani compound splits
+  // Muqattaat split and Uthmani <-> standard-Arabic compound unification
   assert.deepEqual(expandSpokenTokens('الم'), ['الف', 'لام', 'ميم']);
-  assert.deepEqual(expandSpokenTokens('يَٰٓأَيُّهَا'), ['يا', 'ايها']);
+  assert.deepEqual(expandSpokenTokens('يَٰٓأَيُّهَا'), ['يايها']);
+  assert.deepEqual(expandSpokenTokens('يا أيها'), ['يايها']);
 });
 
 test('QuranTrackerSession auto-detects location, ignores natural repetition, and catches skips & wrong words', async () => {

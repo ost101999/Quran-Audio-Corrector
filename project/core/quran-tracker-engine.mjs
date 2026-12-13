@@ -44,7 +44,6 @@ const COMPOUND_SPLIT_RULES = [
     [/^هاولاء$/, ['ها', 'اولاء']],
     [/^هاؤلاء$/, ['ها', 'اولاء']],
     [/^يابني$/, ['يا', 'بني']],
-    [/^يابني$/, ['يا', 'بني']],
     [/^يابتي$/, ['يا', 'ابت']],
     [/^ياابت$/, ['يا', 'ابت']],
     [/^ياليتني$/, ['يا', 'ليتني']],
@@ -57,11 +56,20 @@ const COMPOUND_SPLIT_RULES = [
     [/^ياقوم$/, ['يا', 'قوم']],
     [/^ويكان$/, ['وي', 'كان']],
     [/^ويكانه$/, ['وي', 'كانه']],
-    [/^الا$/, ['ان', 'لا']],
-    [/^والا$/, ['و', 'ان', 'لا']],
     [/^كيلا$/, ['كي', 'لا']],
     [/^لكيلا$/, ['لكي', 'لا']],
 ];
+
+const SPOKEN_BIGRAM_MERGES = new Map([
+    ['يا ايها', 'يايها'],
+    ['ها اولاء', 'هاولاء'],
+    ['ها اولا', 'هاولاء'],
+    ['يا بني', 'يابني'],
+    ['يا ابت', 'يابتي'],
+    ['يا ليتني', 'ياليتني'],
+    ['كي لا', 'كيلا'],
+    ['لكي لا', 'لكيلا'],
+]);
 
 export function normalizeArabicToken(raw) {
     let w = String(raw || '').trim();
@@ -107,26 +115,42 @@ export function toPhoneticSkeleton(normWord) {
 
 export function expandSpokenTokens(rawText) {
     const rawWords = String(rawText || '').trim().split(/\s+/).filter(Boolean);
-    const out = [];
+    const normed = [];
     for (const raw of rawWords) {
         const norm = normalizeArabicToken(raw);
         if (!norm) continue;
+        if (MUQATTAAT_MAP[norm]) {
+            normed.push(...MUQATTAAT_MAP[norm]);
+            continue;
+        }
+        normed.push(norm);
+    }
 
+    const out = [];
+    for (let i = 0; i < normed.length; i++) {
+        if (i + 1 < normed.length) {
+            const pair = `${normed[i]} ${normed[i + 1]}`;
+            const merged = SPOKEN_BIGRAM_MERGES.get(pair);
+            if (merged) {
+                out.push(merged);
+                i++;
+                continue;
+            }
+        }
         let handled = false;
         for (const [re, parts] of COMPOUND_SPLIT_RULES) {
-            if (re.test(norm)) {
-                out.push(...parts);
+            if (re.test(normed[i])) {
+                // Keep Uthmani single-token form so يايها matches يايها directly
+                if (parts[0] === 'يا' || parts[0] === 'ها' || parts[0] === 'كي' || parts[0] === 'لكي') {
+                    out.push(normed[i] === 'ياايها' ? 'يايها' : (normed[i] === 'هاؤلاء' ? 'هاولاء' : normed[i]));
+                } else {
+                    out.push(...parts);
+                }
                 handled = true;
                 break;
             }
         }
-        if (handled) continue;
-
-        if (MUQATTAAT_MAP[norm]) {
-            out.push(...MUQATTAAT_MAP[norm]);
-            continue;
-        }
-        out.push(norm);
+        if (!handled) out.push(normed[i]);
     }
     return out;
 }
@@ -375,41 +399,56 @@ export class QuranTrackerSession {
         this.hintSurah = Number.isInteger(opts.hintSurah) ? opts.hintSurah : null;
         this.mistakes = [];
         this.pendingMismatch = null;
+        this.pendingSkip = null;
         this.lastMistakeKeyAt = new Map();
         this.lastMatchedPromptWords = [];
+        this.seenStrongWordsSet = new Set();
+        this.explicitWordLock = false;
 
         if (Number.isInteger(opts.startSurah) && this.index.surahStartIdx.has(opts.startSurah)) {
-            this.jumpToWordIdx(this.index.surahStartIdx.get(opts.startSurah), true);
+            this.hintSurah = opts.startSurah;
+            this.jumpToWordIdx(this.index.surahStartIdx.get(opts.startSurah), true, false);
         } else if (Number.isInteger(opts.startPage) && this.index.pageStartIdx.has(opts.startPage)) {
-            this.jumpToWordIdx(this.index.pageStartIdx.get(opts.startPage), true);
+            this.hintPage = opts.startPage;
+            this.jumpToWordIdx(this.index.pageStartIdx.get(opts.startPage), true, false);
         }
     }
 
-    jumpToWordIdx(flatIdx, lockNow = true) {
+    jumpToWordIdx(flatIdx, lockNow = true, explicitWord = false) {
         const words = this.index.words;
         if (words.length === 0) return null;
         const clamped = Math.max(0, Math.min(words.length - 1, flatIdx));
         this.cursorIdx = clamped;
         this.locked = lockNow;
+        this.explicitWordLock = Boolean(lockNow && explicitWord);
         this.pendingMismatch = null;
+        this.pendingSkip = null;
+        this.seenStrongWordsSet.clear();
         return this.getPositionState();
     }
 
     setManualSurah(surah) {
-        const idx = this.index.surahStartIdx.get(Number(surah));
+        const sNum = Number(surah);
+        const idx = this.index.surahStartIdx.get(sNum);
         if (idx == null) return null;
-        return this.jumpToWordIdx(idx, true);
+        this.hintSurah = sNum;
+        return this.jumpToWordIdx(idx, true, false);
     }
 
     setManualPage(page) {
-        const idx = this.index.pageStartIdx.get(Number(page));
+        const pNum = Number(page);
+        const idx = this.index.pageStartIdx.get(pNum);
         if (idx == null) return null;
-        return this.jumpToWordIdx(idx, true);
+        this.hintPage = pNum;
+        return this.jumpToWordIdx(idx, true, false);
     }
 
     setAutoDetectMode() {
         this.locked = false;
+        this.explicitWordLock = false;
         this.pendingMismatch = null;
+        this.pendingSkip = null;
+        this.seenStrongWordsSet.clear();
         return this.getPositionState();
     }
 
@@ -552,108 +591,277 @@ export class QuranTrackerSession {
 
         const words = this.index.words;
         const winStart = Math.max(0, this.cursorIdx - 8);
-        const winEnd = Math.min(words.length, this.cursorIdx + 44);
+        const winEnd = Math.min(words.length, this.cursorIdx + 24);
         const windowSlice = words.slice(winStart, winEnd);
         const aln = alignWindow(spokenTokens, windowSlice);
 
-        const matchOps = aln.ops.filter(o => o.type === 'match');
+        let matchOps = aln.ops.filter(o => o.type === 'match');
+
+        // Trim unreliable rightmost edge match when Whisper cuts off a trailing word mid-syllable
+        // (e.g. "عَلَيْهِمْ أَنْفُ..." transcribed as "عَلَيْهِمْ أَنْ" falsely matching "أَنْ" several words ahead)
+        while (matchOps.length >= 2) {
+            const lastM = matchOps[matchOps.length - 1];
+            const prevM = matchOps[matchOps.length - 2];
+            const edgeTok = spokenTokens[lastM.spokenIdx] || '';
+            const hasTargetGapBeforeEdge = lastM.targetIdx - prevM.targetIdx > 1;
+            const atRightEdge = lastM.spokenIdx >= spokenTokens.length - 1;
+            if (atRightEdge && edgeTok.length <= 3 && hasTargetGapBeforeEdge) {
+                matchOps = matchOps.slice(0, -1);
+            } else {
+                break;
+            }
+        }
+
         const matchRatio = matchOps.length / spokenTokens.length;
 
-        // If student is matching words in the expected region
-        if (matchOps.length >= 2 && matchRatio >= 0.55) {
-            const firstMatchFlat = winStart + matchOps[0].targetIdx;
-            const lastMatchFlat = winStart + matchOps[matchOps.length - 1].targetIdx;
+        // Helper: check if a target word was merged/split at a spoken word boundary (e.g. ملجا من vs من جامن, ان لا vs الا)
+        const isMergedOrSplitInSpoken = (arr, idx) => {
+            const curr = arr[idx]?.norm || '';
+            const prev = idx > 0 ? (arr[idx - 1]?.norm || '') : '';
+            const next = idx + 1 < arr.length ? (arr[idx + 1]?.norm || '') : '';
+            if ((prev + curr === 'انلا' || curr + next === 'انلا') && spokenTokens.includes('الا')) return true;
 
-            if (lastMatchFlat <= this.cursorIdx) {
-                this.pendingMismatch = null;
-                return { state: this.getPositionState(), newMistake: null, matched: true, repeated: true };
-            }
-
-            // Detect bounded mistakes INSIDE the matched span (e.g., skipped word(s) or substituted word between two anchors!)
-            let newMistake = null;
-            const firstOpIdx = aln.ops.findIndex(o => o.type === 'match');
-            const lastOpIdx = aln.ops.length - 1 - [...aln.ops].reverse().findIndex(o => o.type === 'match');
-
-            if (firstOpIdx >= 0 && lastOpIdx > firstOpIdx) {
-                const interiorOps = aln.ops.slice(firstOpIdx, lastOpIdx + 1);
-                const badOp = interiorOps.find(o => o.type === 'sub' || o.type === 'del');
-                if (badOp) {
-                    const targetWord = windowSlice[badOp.targetIdx];
-                    const heardToken = badOp.type === 'sub' ? spokenTokens[badOp.spokenIdx] : '';
-                    if (targetWord && targetWord.idx >= this.cursorIdx - 1) {
-                        newMistake = this._recordMistake({
-                            type: badOp.type === 'del' ? 'skipped' : 'wrong_word',
-                            targetWord,
-                            heardText: heardToken,
-                            nowMs,
-                        });
+            const pairs = [];
+            if (prev && curr) pairs.push(toPhoneticSkeleton(prev + curr));
+            if (curr && next) pairs.push(toPhoneticSkeleton(curr + next));
+            for (const tPair of pairs) {
+                if (!tPair || tPair.length < 4) continue;
+                for (let s = 0; s < spokenTokens.length; s++) {
+                    const s1 = toPhoneticSkeleton(spokenTokens[s]);
+                    if (s1.length >= 4 && boundedEditDistance(tPair, s1, 1) <= 1) return true;
+                    if (s + 1 < spokenTokens.length) {
+                        const s2 = toPhoneticSkeleton(spokenTokens[s] + spokenTokens[s + 1]);
+                        if (s2.length >= 4 && boundedEditDistance(tPair, s2, 1) <= 1) return true;
                     }
                 }
             }
+            return false;
+        };
 
-            // Also detect forward gap from cursorIdx + 1 (student jumped forward over 1..N words without speaking them)
-            if (!newMistake && firstMatchFlat > this.cursorIdx + 1 && matchOps.length >= 3) {
-                const skippedCount = firstMatchFlat - (this.cursorIdx + 1);
-                if (skippedCount >= 1 && skippedCount <= 30) {
-                    const missedWord = words[this.cursorIdx + 1];
+        const isBoundarySplitOrMerge = (op) => {
+            const tIdx = op.targetIdx ?? 0;
+            if (isMergedOrSplitInSpoken(windowSlice, tIdx)) return true;
+
+            const spIdx = op.spokenIdx ?? (tIdx > 0 ? Math.min(spokenTokens.length - 1, Math.max(0, tIdx - (matchOps[0]?.targetIdx ?? 0))) : 0);
+            const spStart = Math.max(0, spIdx - 1);
+            const spEnd = Math.min(spokenTokens.length, spIdx + 2);
+            const tStart = Math.max(0, tIdx - 1);
+            const tEnd = Math.min(windowSlice.length, tIdx + 2);
+
+            const spJoined = toPhoneticSkeleton(spokenTokens.slice(spStart, spEnd).join(''));
+            const tJoined = toPhoneticSkeleton(windowSlice.slice(tStart, tEnd).map(w => w.norm).join(''));
+            if (spJoined && tJoined && boundedEditDistance(spJoined, tJoined, 2) <= 2) return true;
+
+            const tCurr = windowSlice[tIdx]?.norm || '';
+            const spTwo = spokenTokens.slice(Math.max(0, spIdx), Math.min(spokenTokens.length, spIdx + 2)).join('');
+            if (spTwo === 'انلا' && tCurr === 'الا') return true;
+            return false;
+        };
+
+        // Prevent common 2-word collisions from teleporting cursor far ahead
+        const candidateFirstFlat = matchOps.length > 0 ? winStart + matchOps[0].targetIdx : -1;
+        const candidateLastFlat = matchOps.length > 0 ? winStart + matchOps[matchOps.length - 1].targetIdx : -1;
+        const gapAhead = candidateFirstFlat - (this.cursorIdx + 1);
+        let jumpAllowed = false;
+        if (matchOps.length >= 2 && matchRatio >= 0.5) {
+            if (gapAhead <= 2) {
+                jumpAllowed = true;
+            } else if (gapAhead <= 8) {
+                jumpAllowed = matchOps.length >= 3 && matchRatio >= 0.6;
+            } else {
+                jumpAllowed = matchOps.length >= 4 && matchRatio >= 0.7;
+            }
+        }
+
+        if (jumpAllowed) {
+            for (const mo of matchOps) {
+                this.seenStrongWordsSet.add(winStart + mo.targetIdx);
+            }
+
+            // Confirm any held 1-word skip from the previous frame unless this frame recovers or merges it
+            let newMistake = null;
+            if (this.pendingSkip) {
+                const psIdx = this.pendingSkip.targetIdx;
+                if (nowMs - this.pendingSkip.atMs > 4500) {
+                    this.pendingSkip = null;
+                } else if (this.seenStrongWordsSet.has(psIdx) || isMergedOrSplitInSpoken(words, psIdx)) {
+                    this.pendingSkip = null;
+                } else if (candidateLastFlat > psIdx && nowMs - this.pendingSkip.atMs >= 150) {
                     newMistake = this._recordMistake({
                         type: 'skipped',
-                        targetWord: missedWord,
+                        targetWord: this.pendingSkip.targetWord,
                         heardText: spokenTokens.slice(0, 3).join(' '),
                         nowMs,
                     });
+                    this.pendingSkip = null;
                 }
             }
 
-            if (lastMatchFlat > this.cursorIdx) {
-                this.cursorIdx = lastMatchFlat;
+            if (candidateLastFlat <= this.cursorIdx) {
+                this.pendingMismatch = null;
+                return { state: this.getPositionState(), newMistake, matched: true, repeated: true };
             }
 
-            // If there is a trailing mismatch right after the last matched word (e.g. wrong word at end of window),
-            // hold it in pendingMismatch for 1 confirmation step so self-corrections don't cause false alerts.
-            if (!newMistake && lastOpIdx >= 0 && lastOpIdx < aln.ops.length - 1) {
-                const trailingBad = aln.ops.slice(lastOpIdx + 1).find(o => o.type === 'sub' || o.type === 'ins');
-                const expectedNext = words[Math.min(words.length - 1, this.cursorIdx + 1)];
-                if (trailingBad && expectedNext) {
-                    const trailingHeard = spokenTokens[trailingBad.spokenIdx] || '';
+            // Detect bounded mistakes STRICTLY inside interior matched anchors (ignoring sliding-window edge cuts!)
+            const interiorMatches = matchOps.filter(o => o.spokenIdx >= 0 && o.spokenIdx <= spokenTokens.length - 1);
+            const firstOpIdx = aln.ops.indexOf(matchOps[0]);
+            const lastOpIdx = aln.ops.lastIndexOf(matchOps[matchOps.length - 1]);
+
+            let setPendingMismatchNow = false;
+            if (!newMistake && firstOpIdx >= 0 && lastOpIdx > firstOpIdx && interiorMatches.length >= 2) {
+                const interiorOps = aln.ops.slice(firstOpIdx + 1, lastOpIdx);
+                const badOps = interiorOps.filter(o => (o.type === 'sub' || o.type === 'del') && !isBoundarySplitOrMerge(o));
+                const badOp = badOps[0];
+                if (badOp) {
+                    const targetWord = windowSlice[badOp.targetIdx];
+                    const heardToken = badOp.type === 'sub' ? spokenTokens[badOp.spokenIdx] : '';
                     if (
-                        this.pendingMismatch &&
-                        this.pendingMismatch.expectedIdx === expectedNext.idx &&
-                        this.pendingMismatch.key === trailingHeard &&
-                        nowMs - this.pendingMismatch.atMs < 4500
+                        targetWord &&
+                        targetWord.idx >= this.cursorIdx - 1 &&
+                        !this.seenStrongWordsSet.has(targetWord.idx)
                     ) {
+                        const isCleanMultiDel = badOp.type === 'del' && badOps.every(o => o.type === 'del') && badOps.length >= 2 && matchRatio >= 0.8;
+                        if (isCleanMultiDel) {
+                            newMistake = this._recordMistake({
+                                type: 'skipped',
+                                targetWord,
+                                heardText: heardToken,
+                                nowMs,
+                            });
+                            this.pendingSkip = null;
+                        } else if (badOp.type === 'del') {
+                            if (this.pendingSkip && this.pendingSkip.targetIdx === targetWord.idx && nowMs - this.pendingSkip.atMs < 4500) {
+                                newMistake = this._recordMistake({
+                                    type: 'skipped',
+                                    targetWord,
+                                    heardText: heardToken,
+                                    nowMs,
+                                });
+                                this.pendingSkip = null;
+                            } else {
+                                this.pendingSkip = { atMs: nowMs, targetIdx: targetWord.idx, targetWord };
+                            }
+                        } else {
+                            // Wrong word ('sub'): emit directly on clean interior anchor frames (>= 75% match over 5+ words),
+                            // otherwise confirm across 2 frames so single-frame ASR slurs never flash false red
+                            const highConfidenceInteriorSub = matchRatio >= 0.75 && spokenTokens.length >= 5;
+                            if (
+                                highConfidenceInteriorSub ||
+                                (this.pendingMismatch &&
+                                    this.pendingMismatch.expectedIdx === targetWord.idx &&
+                                    nowMs - this.pendingMismatch.atMs < 4500)
+                            ) {
+                                newMistake = this._recordMistake({
+                                    type: 'wrong_word',
+                                    targetWord,
+                                    heardText: heardToken,
+                                    nowMs,
+                                });
+                                this.pendingMismatch = null;
+                            } else {
+                                this.pendingMismatch = { atMs: nowMs, key: heardToken, expectedIdx: targetWord.idx };
+                                setPendingMismatchNow = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Detect forward gap from cursorIdx + 1 only if student skipped words NOT already seen
+            if (!newMistake && gapAhead >= 1 && gapAhead <= 20 && matchOps.length >= 3) {
+                const unseenSkipped = [];
+                for (let k = this.cursorIdx + 1; k < candidateFirstFlat; k++) {
+                    if (!this.seenStrongWordsSet.has(k) && !isMergedOrSplitInSpoken(words, k)) {
+                        unseenSkipped.push(words[k]);
+                    }
+                }
+                if (unseenSkipped.length >= 2 && matchRatio >= 0.8) {
+                    newMistake = this._recordMistake({
+                        type: 'skipped',
+                        targetWord: unseenSkipped[0],
+                        heardText: spokenTokens.slice(0, 3).join(' '),
+                        nowMs,
+                    });
+                    this.pendingSkip = null;
+                } else if (unseenSkipped.length >= 1) {
+                    const onlyWord = unseenSkipped[0];
+                    if (this.pendingSkip && this.pendingSkip.targetIdx === onlyWord.idx && nowMs - this.pendingSkip.atMs < 4500) {
                         newMistake = this._recordMistake({
-                            type: 'wrong_word',
-                            targetWord: expectedNext,
-                            heardText: trailingHeard,
+                            type: 'skipped',
+                            targetWord: onlyWord,
+                            heardText: spokenTokens.slice(0, 3).join(' '),
                             nowMs,
                         });
-                        this.pendingMismatch = null;
+                        this.pendingSkip = null;
                     } else {
-                        this.pendingMismatch = {
-                            atMs: nowMs,
-                            key: trailingHeard,
-                            expectedIdx: expectedNext.idx,
-                        };
+                        this.pendingSkip = { atMs: nowMs, targetIdx: onlyWord.idx, targetWord: onlyWord };
                     }
-                    return { state: this.getPositionState(), newMistake, matched: true };
                 }
             }
 
-            this.pendingMismatch = null;
+            if (candidateLastFlat > this.cursorIdx) {
+                // Only advance onto the right-most reliable anchor (if trailing word was unmatched, cursor stops cleanly on last match)
+                this.cursorIdx = candidateLastFlat;
+            }
+
+            // Hold trailing mismatch for confirmation ONLY if the trailing word isn't an edge cut of <= 2 chars or ASR split
+            if (!newMistake && lastOpIdx >= 0 && lastOpIdx < aln.ops.length - 1) {
+                const trailingBad = aln.ops.slice(lastOpIdx + 1).find(o => (o.type === 'sub' || o.type === 'ins') && !isBoundarySplitOrMerge(o));
+                const expectedNext = words[Math.min(words.length - 1, this.cursorIdx + 1)];
+                if (trailingBad && expectedNext && !this.seenStrongWordsSet.has(expectedNext.idx)) {
+                    const trailingHeard = spokenTokens[trailingBad.spokenIdx] || '';
+                    if (trailingHeard.length >= 3 && trailingBad.spokenIdx < spokenTokens.length - 1) {
+                        if (
+                            this.pendingMismatch &&
+                            this.pendingMismatch.expectedIdx === expectedNext.idx &&
+                            this.pendingMismatch.key === trailingHeard &&
+                            nowMs - this.pendingMismatch.atMs < 4500
+                        ) {
+                            newMistake = this._recordMistake({
+                                type: 'wrong_word',
+                                targetWord: expectedNext,
+                                heardText: trailingHeard,
+                                nowMs,
+                            });
+                            this.pendingMismatch = null;
+                        } else {
+                            this.pendingMismatch = {
+                                atMs: nowMs,
+                                key: trailingHeard,
+                                expectedIdx: expectedNext.idx,
+                            };
+                        }
+                        return { state: this.getPositionState(), newMistake, matched: true };
+                    }
+                }
+            }
+
+            if (!setPendingMismatchNow) {
+                this.pendingMismatch = null;
+            }
             return { state: this.getPositionState(), newMistake, matched: true };
         }
 
-        // Handle weak/mismatching transcripts with a 2-step confirmation grace window
-        // so single clipped segments or immediate self-corrections don't cause false alarms
-        if (spokenTokens.length >= 3 && matchRatio < 0.55) {
-            const expectedNext = words[Math.min(words.length - 1, this.cursorIdx + 1)];
-            const snippetKey = spokenTokens.slice(0, 3).join(' ');
+        // If user only opened a surah/page context (haven't clicked a word or matched words here yet)
+        // and the student begins reading elsewhere (e.g. ayah 118 of the surah or mid-page), snap cleanly.
+        if (this.seenStrongWordsSet.size === 0 && !this.explicitWordLock && spokenTokens.length >= 3) {
+            const located = this._autoLocate(spokenTokens);
+            if (located && located.matchedCount >= 4) {
+                this.cursorIdx = located.endFlatIdx;
+                this.locked = true;
+                this.pendingMismatch = null;
+                this.seenStrongWordsSet.add(located.endFlatIdx);
+                return { state: this.getPositionState(), newMistake: null, matched: true, autoLocked: true };
+            }
+        }
 
-            // Check if student wandered into another Surah/Ayah completely (Mutashabihat)
+        // Only check Mutashabihat jump if Whisper heard 4+ coherent Quran words from another Surah/Ayah
+        if (spokenTokens.length >= 4 && matchRatio < 0.5 && (this.seenStrongWordsSet.size > 0 || this.explicitWordLock)) {
+            const expectedNext = words[Math.min(words.length - 1, this.cursorIdx + 1)];
             const remote = this._autoLocate(spokenTokens);
-            if (remote && Math.abs(remote.endFlatIdx - this.cursorIdx) > 45 && remote.matchedCount >= 4) {
-                if (this.pendingMismatch && nowMs - this.pendingMismatch.atMs < 4500) {
+            if (remote && Math.abs(remote.endFlatIdx - this.cursorIdx) > 30 && remote.matchedCount >= 4) {
+                const snippetKey = spokenTokens.slice(0, 3).join(' ');
+                if (this.pendingMismatch && this.pendingMismatch.kind === 'jump' && nowMs - this.pendingMismatch.atMs < 4500) {
                     const mistake = this._recordMistake({
                         type: 'mutashabihat_jump',
                         targetWord: expectedNext,
@@ -663,27 +871,9 @@ export class QuranTrackerSession {
                     this.pendingMismatch = null;
                     return { state: this.getPositionState(), newMistake: mistake, matched: false };
                 }
-                this.pendingMismatch = { atMs: nowMs, key: snippetKey, expectedIdx: expectedNext?.idx };
+                this.pendingMismatch = { atMs: nowMs, kind: 'jump', key: snippetKey, expectedIdx: expectedNext?.idx };
                 return { state: this.getPositionState(), newMistake: null, matched: false, pending: true };
             }
-
-            if (
-                this.pendingMismatch &&
-                nowMs - this.pendingMismatch.atMs < 4500 &&
-                this.pendingMismatch.expectedIdx === expectedNext?.idx
-            ) {
-                const mistake = this._recordMistake({
-                    type: 'wrong_word',
-                    targetWord: expectedNext,
-                    heardText: spokenTokens.slice(0, 4).join(' '),
-                    nowMs,
-                });
-                this.pendingMismatch = null;
-                return { state: this.getPositionState(), newMistake: mistake, matched: false };
-            }
-
-            this.pendingMismatch = { atMs: nowMs, key: snippetKey, expectedIdx: expectedNext?.idx };
-            return { state: this.getPositionState(), newMistake: null, matched: false, pending: true };
         }
 
         return { state: this.getPositionState(), newMistake: null, matched: false };
