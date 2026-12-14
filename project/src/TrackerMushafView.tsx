@@ -57,6 +57,7 @@ interface TrackerPosition {
   wordIdx: number;
   uthmaniWord: string;
   offTrack?: boolean;
+  offTrackTargetIdx?: number | null;
 }
 
 interface TrackerSnapshotState {
@@ -366,6 +367,13 @@ export default function TrackerMushafView() {
   const isReady = asr?.state === 'ready';
   const isIntroSpecialPage = displayedPage <= 2;
   const isOffTrack = Boolean(isLocked && !isPeeking && pos?.offTrack);
+  const canAcceptOffTrackJump = Boolean(isOffTrack && pos?.offTrackTargetIdx != null && pos.offTrackTargetIdx >= 0);
+
+  const acceptOffTrackJump = useCallback(() => {
+    if (!canAcceptOffTrackJump || pos?.offTrackTargetIdx == null) return;
+    cancelPeek(false);
+    void window.correctorAPI?.trackerJumpToWord?.(pos.offTrackTargetIdx);
+  }, [canAcceptOffTrackJump, pos?.offTrackTargetIdx, cancelPeek]);
 
   // Map active cursor word -> entire active line number so transition glides line-by-line
   const activeLineNumber = useMemo(() => {
@@ -461,7 +469,13 @@ export default function TrackerMushafView() {
           >
             <div className="hud-drag flex items-center gap-1.5 cursor-grab min-w-0">
               <GripVertical size={14} className="text-[#8A6520]/70 shrink-0" />
-              <span className={`w-2 h-2 rounded-full shrink-0 transition-all duration-200 ${statusDotClass}`} />
+              <span
+                onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
+                title={canAcceptOffTrackJump ? 'انقر للانتقال للمكان الجديد' : undefined}
+                className={`w-2 h-2 rounded-full shrink-0 transition-all duration-200 ${statusDotClass} ${
+                  canAcceptOffTrackJump ? 'cursor-pointer hover:scale-150' : ''
+                }`}
+              />
               {isLoadingModel && (
                 <span className="flex items-center gap-1 text-[10px] font-bold text-[#7C5613] shrink-0">
                   <Loader2 size={11} className="animate-spin" />
@@ -574,7 +588,7 @@ export default function TrackerMushafView() {
                           ? '0 4px 20px -2px rgba(225, 29, 72, 0.35)'
                           : '0 4px 16px -4px rgba(5, 150, 105, 0.24)',
                         transition:
-                          'transform 700ms cubic-bezier(0.22, 1, 0.36, 1), height 520ms cubic-bezier(0.22, 1, 0.36, 1), opacity 520ms ease, border-color 450ms ease, box-shadow 450ms ease',
+                          'transform 420ms cubic-bezier(0.22, 1, 0.36, 1), height 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity 360ms ease, border-color 350ms ease, box-shadow 350ms ease',
                       }}
                       className="pointer-events-none absolute inset-x-0 top-0 z-0 rounded-lg"
                     />
@@ -621,9 +635,11 @@ export default function TrackerMushafView() {
                             ref={(el) => {
                               lineRowRefs.current[ln.l] = el;
                             }}
+                            onClick={isActiveLine && canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
+                            title={isActiveLine && canAcceptOffTrackJump ? 'انقر للانتقال للمكان الجديد' : undefined}
                             className={`mushaf-line-crisp relative z-10 w-full px-1.5 flex items-baseline flex-nowrap whitespace-nowrap leading-[1.42] ${
                               isCentered ? 'justify-center gap-[0.34em]' : 'justify-between gap-[0.08em]'
-                            }`}
+                            } ${isActiveLine && canAcceptOffTrackJump ? 'cursor-pointer' : ''}`}
                             style={{
                               fontFamily: MUSHAF_FONT_FAMILY,
                               fontSize: `${info.fontSize}px`,
@@ -631,7 +647,7 @@ export default function TrackerMushafView() {
                               opacity: isActiveLine ? 1 : pageOpacity,
                               color: isActiveLine ? '#0D0905' : '#2B2116',
                               transition:
-                                'opacity 650ms cubic-bezier(0.22, 1, 0.36, 1), color 650ms ease',
+                                'opacity 380ms cubic-bezier(0.22, 1, 0.36, 1), color 380ms ease',
                             }}
                           >
                             {ln.items.map((it, idx) => {
@@ -659,7 +675,12 @@ export default function TrackerMushafView() {
                               return (
                                 <span
                                   key={`w_${ln.l}_${flatIdx}_${idx}`}
-                                  onClick={() => {
+                                  onClick={(ev) => {
+                                    if (isActiveLine && canAcceptOffTrackJump) {
+                                      ev.stopPropagation();
+                                      acceptOffTrackJump();
+                                      return;
+                                    }
                                     cancelPeek(false);
                                     if (flatIdx >= 0) void window.correctorAPI?.trackerJumpToWord?.(flatIdx);
                                   }}
@@ -699,16 +720,16 @@ export default function TrackerMushafView() {
           <div
             dir="rtl"
             style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
-            className="hover:!opacity-100 shrink-0 h-8 px-3 bg-[#EFE2C1]/92 border-t border-[#B89452]/45 flex items-center justify-center gap-2.5"
+            className="hover:!opacity-100 shrink-0 h-10 px-3 bg-[#EFE2C1]/92 border-t border-[#B89452]/45 flex items-center justify-center gap-3"
           >
             <button
               type="button"
               disabled={displayedPage <= 1}
               onClick={() => peekPage(displayedPage - 1)}
               title="الصفحة السابقة"
-              className="p-1 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
+              className="p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
             >
-              <ChevronRight size={14} />
+              <ChevronRight size={15} />
             </button>
 
             <form
@@ -735,7 +756,7 @@ export default function TrackerMushafView() {
                 title="انقر لتغيير رقم الصفحة"
                 dir="ltr"
                 style={{ fontFamily: MUSHAF_FONT_FAMILY }}
-                className="w-11 text-center bg-transparent border-none text-[13px] font-bold text-[#52390D] tabular-nums focus:outline-none cursor-pointer selection:bg-[#B89452]/30"
+                className="w-16 text-center bg-transparent border-none text-[21px] leading-none font-bold text-[#52390D] tabular-nums focus:outline-none cursor-pointer selection:bg-[#B89452]/30"
               />
             </form>
 
@@ -744,9 +765,9 @@ export default function TrackerMushafView() {
               disabled={displayedPage >= 604}
               onClick={() => peekPage(displayedPage + 1)}
               title="الصفحة التالية"
-              className="p-1 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
+              className="p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
             >
-              <ChevronLeft size={14} />
+              <ChevronLeft size={15} />
             </button>
           </div>
         </div>
