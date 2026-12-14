@@ -404,6 +404,9 @@ export class QuranTrackerSession {
         this.lastMatchedPromptWords = [];
         this.seenStrongWordsSet = new Set();
         this.explicitWordLock = false;
+        this.trackingOnly = Boolean(opts.trackingOnly);
+        this.lastMatchedAtMs = 0;
+        this.unmatchedStreak = 0;
 
         if (Number.isInteger(opts.startSurah) && this.index.surahStartIdx.has(opts.startSurah)) {
             this.hintSurah = opts.startSurah;
@@ -424,6 +427,8 @@ export class QuranTrackerSession {
         this.pendingMismatch = null;
         this.pendingSkip = null;
         this.seenStrongWordsSet.clear();
+        this.lastMatchedAtMs = 0;
+        this.unmatchedStreak = 0;
         return this.getPositionState();
     }
 
@@ -449,6 +454,8 @@ export class QuranTrackerSession {
         this.pendingMismatch = null;
         this.pendingSkip = null;
         this.seenStrongWordsSet.clear();
+        this.lastMatchedAtMs = 0;
+        this.unmatchedStreak = 0;
         return this.getPositionState();
     }
 
@@ -457,6 +464,8 @@ export class QuranTrackerSession {
         this.pendingMismatch = null;
         this.pendingSkip = null;
         this.seenStrongWordsSet.clear();
+        this.lastMatchedAtMs = 0;
+        this.unmatchedStreak = 0;
         return this.getPositionState();
     }
 
@@ -548,8 +557,12 @@ export class QuranTrackerSession {
 
             let bonus = 0;
             const endWord = slice[Math.max(0, aln.endTargetOffset)];
+            const endFlatIdx = lo + Math.max(0, aln.endTargetOffset);
             if (this.hintPage && endWord && Math.abs(endWord.page - this.hintPage) <= 2) bonus += 1.5;
             if (this.hintSurah && endWord && endWord.surah === this.hintSurah) bonus += 1.2;
+            if (this.locked && this.cursorIdx >= 0 && endFlatIdx >= this.cursorIdx && endFlatIdx <= this.cursorIdx + 220) {
+                bonus += 1.8;
+            }
 
             const totalScore = aln.score + bonus;
             if (!best || totalScore > best.totalScore) {
@@ -594,12 +607,20 @@ export class QuranTrackerSession {
             this.cursorIdx = located.endFlatIdx;
             this.locked = true;
             this.pendingMismatch = null;
+            this.lastMatchedAtMs = nowMs;
+            this.unmatchedStreak = 0;
+            const locWord = this.index.words[this.cursorIdx];
+            if (locWord) {
+                this.hintPage = locWord.page;
+                this.hintSurah = locWord.surah;
+            }
             return { state: this.getPositionState(), newMistake: null, matched: true, autoLocked: true };
         }
 
         const words = this.index.words;
+        const lookahead = this.trackingOnly ? 52 : 24;
         const winStart = Math.max(0, this.cursorIdx - 8);
-        const winEnd = Math.min(words.length, this.cursorIdx + 24);
+        const winEnd = Math.min(words.length, this.cursorIdx + lookahead);
         const windowSlice = words.slice(winStart, winEnd);
         const aln = alignWindow(spokenTokens, windowSlice);
 
@@ -671,7 +692,17 @@ export class QuranTrackerSession {
         const candidateLastFlat = matchOps.length > 0 ? winStart + matchOps[matchOps.length - 1].targetIdx : -1;
         const gapAhead = candidateFirstFlat - (this.cursorIdx + 1);
         let jumpAllowed = false;
-        if (matchOps.length >= 2 && matchRatio >= 0.5) {
+        if (this.trackingOnly) {
+            if (matchOps.length >= 2 && matchRatio >= 0.45) {
+                if (gapAhead <= 4) {
+                    jumpAllowed = true;
+                } else if (gapAhead <= 16) {
+                    jumpAllowed = matchOps.length >= 3 && matchRatio >= 0.55;
+                } else {
+                    jumpAllowed = matchOps.length >= 3 && matchRatio >= 0.6;
+                }
+            }
+        } else if (matchOps.length >= 2 && matchRatio >= 0.5) {
             if (gapAhead <= 2) {
                 jumpAllowed = true;
             } else if (gapAhead <= 8) {
@@ -682,6 +713,13 @@ export class QuranTrackerSession {
         }
 
         if (jumpAllowed) {
+            this.lastMatchedAtMs = nowMs;
+            this.unmatchedStreak = 0;
+            const matchedWord = words[Math.max(0, candidateLastFlat)];
+            if (matchedWord) {
+                this.hintPage = matchedWord.page;
+                this.hintSurah = matchedWord.surah;
+            }
             for (const mo of matchOps) {
                 this.seenStrongWordsSet.add(winStart + mo.targetIdx);
             }
@@ -858,8 +896,47 @@ export class QuranTrackerSession {
                 this.cursorIdx = located.endFlatIdx;
                 this.locked = true;
                 this.pendingMismatch = null;
+                this.lastMatchedAtMs = nowMs;
+                this.unmatchedStreak = 0;
                 this.seenStrongWordsSet.add(located.endFlatIdx);
+                const locWord = words[this.cursorIdx];
+                if (locWord) {
+                    this.hintPage = locWord.page;
+                    this.hintSurah = locWord.surah;
+                }
                 return { state: this.getPositionState(), newMistake: null, matched: true, autoLocked: true };
+            }
+        }
+
+        if (spokenTokens.length >= 3) {
+            this.unmatchedStreak++;
+        }
+
+        // Stall-recovery auto-relocate in trackingOnly mode: if fast reading, skips, or Zoom dropouts
+        // pushed the student past the local lookahead window, cleanly relocate to their current spot
+        if (
+            this.trackingOnly &&
+            spokenTokens.length >= 3 &&
+            (this.unmatchedStreak >= 2 || (this.lastMatchedAtMs > 0 && nowMs - this.lastMatchedAtMs >= 2000))
+        ) {
+            const located = this._autoLocate(spokenTokens);
+            if (located) {
+                const nearForward = located.endFlatIdx >= this.cursorIdx - 12 && located.endFlatIdx <= this.cursorIdx + 250;
+                if ((nearForward && located.matchedCount >= 3) || located.matchedCount >= 4) {
+                    this.cursorIdx = located.endFlatIdx;
+                    this.locked = true;
+                    this.pendingMismatch = null;
+                    this.pendingSkip = null;
+                    this.unmatchedStreak = 0;
+                    this.lastMatchedAtMs = nowMs;
+                    this.seenStrongWordsSet.add(located.endFlatIdx);
+                    const locWord = words[this.cursorIdx];
+                    if (locWord) {
+                        this.hintPage = locWord.page;
+                        this.hintSurah = locWord.surah;
+                    }
+                    return { state: this.getPositionState(), newMistake: null, matched: true, relocated: true };
+                }
             }
         }
 

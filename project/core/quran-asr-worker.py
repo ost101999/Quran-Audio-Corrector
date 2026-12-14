@@ -288,7 +288,7 @@ def main():
 
             rms = float(np.sqrt(np.mean(audio_16k * audio_16k)))
             peak = float(np.max(np.abs(audio_16k)))
-            if rms < 0.0018 or peak < 0.008:
+            if rms < 0.0012 or peak < 0.006:
                 emit({"type": "transcript", "seq": seq, "text": "", "rms": round(rms, 5), "silent": True})
                 continue
 

@@ -39,6 +39,7 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
     let buffer = '';
     let seqCounter = 0;
     let inFlight = false;
+    let inFlightSince = 0;
     let lastStatus = { state: 'stopped', device: '', loadMs: 0 };
 
     const emitStatus = (patch) => {
@@ -62,6 +63,7 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
         active = true;
         ready = false;
         inFlight = false;
+        inFlightSince = 0;
         buffer = '';
         emitStatus({ state: 'starting', device: '', error: '' });
 
@@ -92,9 +94,11 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
                         });
                     } else if (msg.type === 'transcript') {
                         inFlight = false;
+                        inFlightSince = 0;
                         if (onTranscript) onTranscript(msg);
                     } else if (msg.type === 'error') {
                         inFlight = false;
+                        inFlightSince = 0;
                         if (msg.fatal) {
                             emitStatus({ state: 'error', error: msg.message || 'تعذر تشغيل محرك التلاوة' });
                         }
@@ -114,6 +118,7 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
             if (child === proc) child = null;
             ready = false;
             inFlight = false;
+            inFlightSince = 0;
             if (wasActive) {
                 emitStatus({ state: 'stopped' });
             } else {
@@ -128,6 +133,7 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
         active = false;
         ready = false;
         inFlight = false;
+        inFlightSince = 0;
         if (child && !child.killed) {
             const ref = child;
             try {
@@ -143,10 +149,11 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
 
     const submitAudioWindow = ({ pcm16Bytes, sampleRate = 24000, prompt = '' }) => {
         if (!active || !ready || !child || child.killed || !child.stdin) return false;
-        if (inFlight) return false;
+        if (inFlight && Date.now() - inFlightSince <= 6000) return false;
         if (!pcm16Bytes || pcm16Bytes.length < 320) return false;
 
         inFlight = true;
+        inFlightSince = Date.now();
         const seq = ++seqCounter;
         const buf = Buffer.isBuffer(pcm16Bytes) ? pcm16Bytes : Buffer.from(pcm16Bytes);
         const payload = {
@@ -161,8 +168,17 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
             return seq;
         } catch {
             inFlight = false;
+            inFlightSince = 0;
             return false;
         }
+    };
+
+    const isBusyNow = () => {
+        if (inFlight && inFlightSince > 0 && Date.now() - inFlightSince > 6000) {
+            inFlight = false;
+            inFlightSince = 0;
+        }
+        return inFlight;
     };
 
     return {
@@ -170,7 +186,7 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
         stop,
         submitAudioWindow,
         isReady: () => active && ready,
-        isBusy: () => inFlight,
+        isBusy: isBusyNow,
         getStatus: () => ({ ...lastStatus }),
     };
 }

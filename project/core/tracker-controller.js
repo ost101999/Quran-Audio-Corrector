@@ -8,7 +8,7 @@ function unpackAsarPath(p) {
     return String(p || '').replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
 }
 
-function pcm16HasSpeech(bytes, threshold = 0.002) {
+function pcm16HasSpeech(bytes, threshold = 0.0012) {
     if (!bytes || bytes.length < 320) return false;
     const sampleCount = Math.floor(bytes.length / 2);
     let sumSq = 0;
@@ -159,6 +159,7 @@ function createTrackerController({
             session = new trackerEngineMod.QuranTrackerSession(wordIndex, {
                 startPage: Number.isInteger(startPage) ? startPage : undefined,
                 startSurah: Number.isInteger(startSurah) ? startSurah : undefined,
+                trackingOnly: TRACKING_ONLY_MODE,
             });
         } else {
             session.prepareResume?.();
