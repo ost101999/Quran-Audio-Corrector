@@ -16,6 +16,13 @@
   text-align-last: center;
   text-justify: inter-word;
   font-feature-settings: "liga" 1, "calt" 1;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+}
+
+.mushaf-line-crisp {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
 }
 
 html, body, #root {

@@ -116,6 +116,7 @@ function parseLocalizedPageNumber(raw: string): number {
 // Map Tanzil / Quran.com Unicode diacritics to the KFGQPC Uthmanic Hafs v20 glyph slots
 function formatUthmaniForKfgqpc(raw: string): string {
   return String(raw || '')
+    .replace(/([\u064B\u064C\u064D])[\u06ED\u06E2]/g, '$1')
     .replace(/\u0652/g, '\u06E1')
     .replace(/\u06DF/g, '\u0652')
     .replace(/\u06E3/g, '\u06DC')
@@ -301,7 +302,7 @@ export default function TrackerMushafView() {
     if (!host || mushafLines.length === 0 || boxWidth < 80) return;
 
     const availW = Math.max(200, boxWidth - 14);
-    const baseFontPx = Math.max(16, Math.min(48, availW * 0.058));
+    const baseFontPx = Math.round(Math.max(16, Math.min(48, availW * 0.058)));
     const nextMap: Record<number, LineLayoutInfo> = {};
 
     host.style.fontFamily = MUSHAF_FONT_FAMILY;
@@ -317,20 +318,20 @@ export default function TrackerMushafView() {
 
       if (displayedPage <= 2 || ln.items.length <= 3) {
         const fit = natW > availW ? Math.max(13, baseFontPx * (availW / natW) * 0.98) : baseFontPx;
-        nextMap[ln.l] = { fontSize: Math.round(fit * 10) / 10, mode: 'center' };
+        nextMap[ln.l] = { fontSize: Math.floor(fit), mode: 'center' };
       } else if (natW > availW) {
-        const shrunk = Math.max(12.5, baseFontPx * (availW / natW) * 0.985);
-        nextMap[ln.l] = { fontSize: Math.round(shrunk * 10) / 10, mode: 'justify' };
+        const shrunk = Math.max(12, baseFontPx * (availW / natW) * 0.985);
+        nextMap[ln.l] = { fontSize: Math.floor(shrunk), mode: 'justify' };
       } else if (natW >= availW * 0.72) {
-        nextMap[ln.l] = { fontSize: Math.round(baseFontPx * 10) / 10, mode: 'justify' };
+        nextMap[ln.l] = { fontSize: baseFontPx, mode: 'justify' };
       } else if (natW >= availW * 0.56) {
         const bumped = Math.min(baseFontPx * 1.13, baseFontPx * ((availW * 0.92) / Math.max(1, natW)));
         nextMap[ln.l] = {
-          fontSize: Math.round(bumped * 10) / 10,
+          fontSize: Math.round(bumped),
           mode: natW * (bumped / baseFontPx) >= availW * 0.74 ? 'justify' : 'center',
         };
       } else {
-        nextMap[ln.l] = { fontSize: Math.round(baseFontPx * 10) / 10, mode: 'center' };
+        nextMap[ln.l] = { fontSize: baseFontPx, mode: 'center' };
       }
     }
 
@@ -610,7 +611,7 @@ export default function TrackerMushafView() {
                             ref={(el) => {
                               lineRowRefs.current[ln.l] = el;
                             }}
-                            className={`relative z-10 w-full px-1.5 flex items-baseline flex-nowrap whitespace-nowrap leading-[1.42] ${
+                            className={`mushaf-line-crisp relative z-10 w-full px-1.5 flex items-baseline flex-nowrap whitespace-nowrap leading-[1.42] ${
                               isCentered ? 'justify-center gap-[0.34em]' : 'justify-between gap-[0.08em]'
                             }`}
                             style={{
@@ -619,10 +620,8 @@ export default function TrackerMushafView() {
                               fontFeatureSettings: '"liga" 1, "calt" 1',
                               opacity: isActiveLine ? 1 : pageOpacity,
                               color: isActiveLine ? '#0D0905' : '#2B2116',
-                              transform: isActiveLine ? 'scale(1.012)' : 'scale(1)',
-                              transformOrigin: 'center center',
                               transition:
-                                'opacity 650ms cubic-bezier(0.22, 1, 0.36, 1), transform 650ms cubic-bezier(0.22, 1, 0.36, 1), color 650ms ease',
+                                'opacity 650ms cubic-bezier(0.22, 1, 0.36, 1), color 650ms ease',
                             }}
                           >
                             {ln.items.map((it, idx) => {
