@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  ExternalLink,
   GripVertical,
   Loader2,
   X,
@@ -119,6 +120,7 @@ function parseLocalizedPageNumber(raw: string): number {
 function formatUthmaniForKfgqpc(raw: string): string {
   return String(raw || '')
     .replace(/([\u064B\u064C\u064D])[\u06ED\u06E2]/g, '$1')
+    .replace(/\u0626([\u064D\u0650])(?=$|\s)/g, '\u0649\u0654$1')
     .replace(/\u0652/g, '\u06E1')
     .replace(/\u06DF/g, '\u0652')
     .replace(/\u06E3/g, '\u06DC')
@@ -398,12 +400,58 @@ export default function TrackerMushafView() {
     if (!rowEl) return;
 
     setBandRect({
-      top: Math.max(0, rowEl.offsetTop - 2),
-      height: Math.max(24, rowEl.offsetHeight + 4),
+      top: Math.max(0, rowEl.offsetTop - 7),
+      height: Math.max(30, rowEl.offsetHeight + 14),
       visible: true,
     });
     rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
   }, [activeLineNumber, lineLayouts, boxWidth]);
+
+  const startCornerResize = useCallback((corner: 'bottom-left' | 'bottom-right', ev: React.PointerEvent<HTMLDivElement>) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const startX = ev.screenX;
+    const startY = ev.screenY;
+    const startW = window.outerWidth || 460;
+    const ratio = 460 / 720;
+    let rafId: number | null = null;
+    let latestW = startW;
+
+    const flush = () => {
+      rafId = null;
+      void window.correctorAPI?.trackerSetSize?.({
+        width: latestW,
+        anchorRight: corner === 'bottom-left',
+      });
+    };
+
+    const onMove = (me: PointerEvent) => {
+      const dx = me.screenX - startX;
+      const dy = me.screenY - startY;
+      const deltaW =
+        Math.abs(dx) >= Math.abs(dy)
+          ? corner === 'bottom-right'
+            ? dx
+            : -dx
+          : Math.round(dy * ratio);
+      latestW = Math.round(startW + deltaW);
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flush);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      flush();
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, []);
 
   const statusDotClass = isOffTrack
     ? 'bg-rose-600 shadow-[0_0_10px_rgba(225,29,72,0.85)]'
@@ -428,7 +476,7 @@ export default function TrackerMushafView() {
   };
 
   return (
-    <div className="w-full h-full p-2">
+    <div className="hud-drag w-full h-full p-1">
       <div className="relative w-full h-full rounded-2xl text-[#1B150E] flex flex-col overflow-hidden">
         {/* Layer 1: Background Parchment & Frame (controlled cleanly by pageOpacity) */}
         <div
@@ -461,19 +509,19 @@ export default function TrackerMushafView() {
 
         {/* Layer 2: Interactive Foreground */}
         <div className="relative z-10 flex-1 min-h-0 flex flex-col">
-          {/* Top Minimal Control Bar */}
+          {/* Top Minimal Control Bar (entire bar draggable except interactive controls) */}
           <div
             dir="rtl"
             style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
-            className="hover:!opacity-100 shrink-0 px-2.5 py-1.5 bg-[#EFE2C1]/92 border-b border-[#B89452]/45 flex items-center justify-between gap-1.5"
+            className="hud-drag hover:!opacity-100 shrink-0 px-2.5 py-1.5 bg-[#EFE2C1]/92 border-b border-[#B89452]/45 flex items-center justify-between gap-1.5 cursor-grab"
           >
-            <div className="hud-drag flex items-center gap-1.5 cursor-grab min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               <GripVertical size={14} className="text-[#8A6520]/70 shrink-0" />
               <span
                 onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
                 title={canAcceptOffTrackJump ? 'انقر للانتقال للمكان الجديد' : undefined}
                 className={`w-2 h-2 rounded-full shrink-0 transition-all duration-200 ${statusDotClass} ${
-                  canAcceptOffTrackJump ? 'cursor-pointer hover:scale-150' : ''
+                  canAcceptOffTrackJump ? 'hud-no-drag cursor-pointer hover:scale-150' : ''
                 }`}
               />
               {isLoadingModel && (
@@ -533,6 +581,15 @@ export default function TrackerMushafView() {
 
               <button
                 type="button"
+                onClick={() => void window.correctorAPI?.trackerOpenInXodo?.(pos?.page || displayedPage)}
+                title="فتح الصفحة الحالية في Xodo"
+                className="p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white border border-[#B89452]/45 text-[#7C5613] transition-colors shrink-0"
+              >
+                <ExternalLink size={13} />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => void window.correctorAPI?.trackerToggle?.()}
                 title="إغلاق"
                 className="p-1.5 rounded-lg hover:bg-[#B89452]/20 text-[#5C4520] hover:text-[#1B150E] transition-colors shrink-0"
@@ -542,8 +599,8 @@ export default function TrackerMushafView() {
             </div>
           </div>
 
-          {/* Authentic 15-Line Madinah Mushaf Page Body */}
-          <div dir="rtl" className="hud-no-drag flex-1 min-h-0 px-2.5 py-2 flex flex-col">
+          {/* Authentic 15-Line Madinah Mushaf Page Body (frame areas draggable, words area no-drag) */}
+          <div dir="rtl" className="hud-drag flex-1 min-h-0 px-2.5 py-2 flex flex-col">
             <div className="relative flex-1 min-h-0 rounded-xl p-1 flex flex-col">
               {/* Double Decorative Mushaf Frame (inherits pageOpacity cleanly) */}
               <div
@@ -558,7 +615,7 @@ export default function TrackerMushafView() {
                 {/* Top Mushaf Running Header */}
                 <div
                   style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
-                  className="shrink-0 flex items-center justify-between text-[13px] font-bold text-[#7A591D] border-b border-[#D1B47A]/55 pb-1 mb-1"
+                  className="hud-drag cursor-grab shrink-0 flex items-center justify-between text-[13px] font-bold text-[#7A591D] border-b border-[#D1B47A]/55 pb-1 mb-1"
                 >
                   <span style={{ fontFamily: MUSHAF_FONT_FAMILY }}>سُورَةُ {headerSurahName}</span>
                   <span style={{ fontFamily: MUSHAF_FONT_FAMILY }}>الجُزْءُ {headerJuzName}</span>
@@ -567,11 +624,11 @@ export default function TrackerMushafView() {
                 {mushafLines.length > 0 ? (
                   <div
                     ref={linesContainerRef}
-                    className={`relative flex-1 min-h-0 flex flex-col overflow-y-auto overflow-x-hidden hud-scroll ${
+                    className={`hud-no-drag relative flex-1 min-h-0 flex flex-col overflow-y-auto overflow-x-hidden hud-scroll ${
                       isIntroSpecialPage ? 'justify-center gap-1.5 py-2' : 'justify-between'
                     }`}
                   >
-                    {/* Smooth 100%-Opaque Floating Active-Line Highlight Ribbon */}
+                    {/* Smooth 100%-Opaque Floating Active-Line Highlight Ribbon (feathered top & bottom edges) */}
                     <div
                       aria-hidden
                       style={{
@@ -579,16 +636,13 @@ export default function TrackerMushafView() {
                         height: `${bandRect.height}px`,
                         opacity: bandRect.visible ? 1 : 0,
                         background: isOffTrack
-                          ? 'linear-gradient(90deg, rgba(254, 242, 242, 0.98) 0%, rgba(254, 215, 215, 0.99) 50%, rgba(254, 242, 242, 0.98) 100%)'
-                          : 'linear-gradient(90deg, rgba(253, 249, 238, 0.98) 0%, rgba(236, 253, 245, 0.99) 50%, rgba(253, 249, 238, 0.98) 100%)',
-                        border: isOffTrack
-                          ? '1px solid rgba(225, 29, 72, 0.72)'
-                          : '1px solid rgba(5, 150, 105, 0.42)',
+                          ? 'linear-gradient(180deg, rgba(254, 226, 226, 0) 0%, rgba(254, 226, 226, 0.92) 24%, rgba(254, 210, 210, 0.98) 50%, rgba(254, 226, 226, 0.92) 76%, rgba(254, 226, 226, 0) 100%)'
+                          : 'linear-gradient(180deg, rgba(242, 250, 244, 0) 0%, rgba(240, 252, 244, 0.94) 24%, rgba(232, 251, 241, 0.99) 50%, rgba(240, 252, 244, 0.94) 76%, rgba(242, 250, 244, 0) 100%)',
                         boxShadow: isOffTrack
-                          ? '0 4px 20px -2px rgba(225, 29, 72, 0.35)'
-                          : '0 4px 16px -4px rgba(5, 150, 105, 0.24)',
+                          ? '0 0 18px 2px rgba(225, 29, 72, 0.18)'
+                          : '0 0 16px 2px rgba(5, 150, 105, 0.12)',
                         transition:
-                          'transform 420ms cubic-bezier(0.22, 1, 0.36, 1), height 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity 360ms ease, border-color 350ms ease, box-shadow 350ms ease',
+                          'transform 420ms cubic-bezier(0.22, 1, 0.36, 1), height 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity 360ms ease, box-shadow 350ms ease',
                       }}
                       className="pointer-events-none absolute inset-x-0 top-0 z-0 rounded-lg"
                     />
@@ -716,18 +770,18 @@ export default function TrackerMushafView() {
             </div>
           </div>
 
-          {/* Bottom Classic Editable Page Number Footer */}
+          {/* Bottom Classic Editable Page Number Footer (bar draggable, controls no-drag) */}
           <div
             dir="rtl"
             style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
-            className="hover:!opacity-100 shrink-0 h-10 px-3 bg-[#EFE2C1]/92 border-t border-[#B89452]/45 flex items-center justify-center gap-3"
+            className="hud-drag hover:!opacity-100 shrink-0 h-10 px-3 bg-[#EFE2C1]/92 border-t border-[#B89452]/45 flex items-center justify-center gap-3 cursor-grab"
           >
             <button
               type="button"
               disabled={displayedPage <= 1}
               onClick={() => peekPage(displayedPage - 1)}
               title="الصفحة السابقة"
-              className="p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
+              className="hud-no-drag p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
             >
               <ChevronRight size={15} />
             </button>
@@ -738,7 +792,7 @@ export default function TrackerMushafView() {
                 commitFooterPageEdit();
                 pageInputRef.current?.blur();
               }}
-              className="flex items-center"
+              className="hud-no-drag flex items-center"
             >
               <input
                 ref={pageInputRef}
@@ -755,8 +809,8 @@ export default function TrackerMushafView() {
                 onBlur={commitFooterPageEdit}
                 title="انقر لتغيير رقم الصفحة"
                 dir="ltr"
-                style={{ fontFamily: MUSHAF_FONT_FAMILY }}
-                className="w-16 text-center bg-transparent border-none text-[21px] leading-none font-bold text-[#52390D] tabular-nums focus:outline-none cursor-pointer selection:bg-[#B89452]/30"
+                style={{ fontFamily: DIGITS_FONT_FAMILY }}
+                className="w-16 text-center bg-transparent border-none text-[22px] leading-none font-bold text-[#3B2609] tabular-nums focus:outline-none cursor-pointer selection:bg-[#B89452]/30"
               />
             </form>
 
@@ -765,11 +819,29 @@ export default function TrackerMushafView() {
               disabled={displayedPage >= 604}
               onClick={() => peekPage(displayedPage + 1)}
               title="الصفحة التالية"
-              className="p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
+              className="hud-no-drag p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
             >
               <ChevronLeft size={15} />
             </button>
           </div>
+        </div>
+
+        {/* Easy 22x22 Corner Resize Handles (preserve Mushaf aspect ratio smoothly) */}
+        <div
+          onPointerDown={(e) => startCornerResize('bottom-right', e)}
+          title="اسحب لتغيير الحجم"
+          style={{ opacity: chromeOpacity }}
+          className="hud-no-drag group absolute bottom-0 right-0 z-30 w-6 h-6 cursor-nwse-resize flex items-end justify-end p-1"
+        >
+          <span className="block w-3 h-3 border-r-2 border-b-2 border-[#8A6520]/45 group-hover:border-[#8A6520] rounded-br transition-colors" />
+        </div>
+        <div
+          onPointerDown={(e) => startCornerResize('bottom-left', e)}
+          title="اسحب لتغيير الحجم"
+          style={{ opacity: chromeOpacity }}
+          className="hud-no-drag group absolute bottom-0 left-0 z-30 w-6 h-6 cursor-nesw-resize flex items-end justify-start p-1"
+        >
+          <span className="block w-3 h-3 border-l-2 border-b-2 border-[#8A6520]/45 group-hover:border-[#8A6520] rounded-bl transition-colors" />
         </div>
       </div>
     </div>

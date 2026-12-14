@@ -28,6 +28,8 @@ declare global {
       trackerSetAuto?: () => Promise<any>;
       trackerDismissMistake?: (mistakeId: string) => Promise<boolean>;
       trackerOpenReplay?: () => Promise<{ ok: boolean }>;
+      trackerOpenInXodo?: (page?: number) => Promise<{ ok: boolean; page?: number; error?: string }>;
+      trackerSetSize?: (bounds: { width: number; anchorRight?: boolean }) => Promise<{ ok: boolean; width?: number; height?: number }>;
       sendTrackerFallbackAudio?: (pcmBytes: Uint8Array) => void;
       onTrackerState?: (cb: (state: any) => void) => () => void;
       onTrackerMistakeAlert?: (cb: (mistake: any) => void) => () => void;

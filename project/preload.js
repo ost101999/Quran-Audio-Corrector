@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('correctorAPI', {
     trackerSetAuto: () => ipcRenderer.invoke('tracker:set-auto'),
     trackerDismissMistake: (mistakeId) => ipcRenderer.invoke('tracker:dismiss-mistake', mistakeId),
     trackerOpenReplay: () => ipcRenderer.invoke('tracker:open-replay'),
+    trackerOpenInXodo: (page) => ipcRenderer.invoke('tracker:open-in-xodo', page),
+    trackerSetSize: (bounds) => ipcRenderer.invoke('tracker:set-size', bounds),
     sendTrackerFallbackAudio: (pcmBytes) => ipcRenderer.send('tracker:fallback-audio', pcmBytes),
     onTrackerState: (cb) => {
         const handler = (_event, state) => cb(state);

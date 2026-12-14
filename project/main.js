@@ -1274,6 +1274,150 @@ ipcMain.handle('tracker:open-replay', () => {
     return { ok: true };
 });
 
+ipcMain.handle('tracker:open-in-xodo', async (_event, pageNum) => {
+    const snapPage = trackerController?.getSnapshotState?.()?.position?.page;
+    const targetPage = Math.max(1, Math.min(604, Math.trunc(Number(pageNum) || Number(snapPage) || 1)));
+
+    if (process.platform !== 'win32') {
+        if (lastActiveStudent?.sourcePdfPath && fs.existsSync(lastActiveStudent.sourcePdfPath)) {
+            await shell.openPath(lastActiveStudent.sourcePdfPath);
+            return { ok: true, page: targetPage };
+        }
+        return { ok: false, error: 'مدعوم حالياً على ويندوز' };
+    }
+
+    const focusAndJumpInXodo = async () => {
+        const psScript = [
+            "Add-Type -AssemblyName System.Windows.Forms, UIAutomationClient, UIAutomationTypes",
+            "Add-Type @'",
+            "using System;",
+            "using System.Text;",
+            "using System.Runtime.InteropServices;",
+            "public class XodoJumpWin {",
+            "  public struct POINT { public int X; public int Y; }",
+            "  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);",
+            "  [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);",
+            "  [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr hWnd);",
+            "  [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd);",
+            "  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);",
+            "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);",
+            "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);",
+            "  [DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);",
+            "  [DllImport(\"user32.dll\")] public static extern bool GetCursorPos(out POINT lpPoint);",
+            "  [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y);",
+            "  [DllImport(\"user32.dll\")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);",
+            "  [DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);",
+            "  public static IntPtr FindXodo() {",
+            "    IntPtr found = IntPtr.Zero;",
+            "    EnumWindows((h, l) => {",
+            "      if (!IsWindowVisible(h)) return true;",
+            "      var sb = new StringBuilder(512);",
+            "      GetWindowText(h, sb, 512);",
+            "      string t = sb.ToString();",
+            "      if (t.IndexOf(\"Xodo\", StringComparison.OrdinalIgnoreCase) >= 0) { found = h; return false; }",
+            "      uint pid = 0; GetWindowThreadProcessId(h, out pid);",
+            "      try {",
+            "        var p = System.Diagnostics.Process.GetProcessById((int)pid);",
+            "        if (p.ProcessName.IndexOf(\"Xodo\", StringComparison.OrdinalIgnoreCase) >= 0) { found = h; return false; }",
+            "      } catch {}",
+            "      return true;",
+            "    }, IntPtr.Zero);",
+            "    return found;",
+            "  }",
+            "  public static void SendCtrlG() {",
+            "    keybd_event(0x11, 0, 0, UIntPtr.Zero);",
+            "    keybd_event(0x47, 0, 0, UIntPtr.Zero);",
+            "    keybd_event(0x47, 0, 2, UIntPtr.Zero);",
+            "    keybd_event(0x11, 0, 2, UIntPtr.Zero);",
+            "  }",
+            "}",
+            "'@",
+            "$hwnd = [XodoJumpWin]::FindXodo()",
+            "if ($hwnd -eq [IntPtr]::Zero) { Write-Output 'NO_XODO'; exit 0 }",
+            "if ([XodoJumpWin]::IsIconic($hwnd)) { [XodoJumpWin]::ShowWindow($hwnd, 9) | Out-Null }",
+            "[XodoJumpWin]::SetForegroundWindow($hwnd) | Out-Null",
+            "Start-Sleep -Milliseconds 160",
+            "$uia = [System.Windows.Automation.AutomationElement]",
+            "$rootEl = $uia::FromHandle($hwnd)",
+            "$pdfPage = " + targetPage,
+            "try {",
+            "  $totCond = New-Object System.Windows.Automation.PropertyCondition($uia::AutomationIdProperty, 'TotalPagesTextBox')",
+            "  $totEl = $rootEl.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $totCond)",
+            "  if ($totEl) {",
+            "    $totVal = 0",
+            "    if ([int]::TryParse(($totEl.Current.Name -replace '[^0-9]', ''), [ref]$totVal)) {",
+            "      if ($totVal -ge 618 -and $totVal -le 625 -and $pdfPage -eq 1) { $pdfPage = 2 }",
+            "    }",
+            "  }",
+            "} catch {}",
+            "$clickedBox = $false",
+            "try {",
+            "  $cpCond = New-Object System.Windows.Automation.PropertyCondition($uia::AutomationIdProperty, 'CurrentPageTextBlock')",
+            "  $cpEl = $rootEl.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cpCond)",
+            "  if ($cpEl -and -not $cpEl.Current.IsOffscreen) {",
+            "    $r = $cpEl.Current.BoundingRectangle",
+            "    if ($r.Width -gt 2 -and $r.Height -gt 2) {",
+            "      $cx = [int]($r.X + $r.Width / 2)",
+            "      $cy = [int]($r.Y + $r.Height / 2)",
+            "      $pt = New-Object XodoJumpWin+POINT",
+            "      [XodoJumpWin]::GetCursorPos([ref]$pt) | Out-Null",
+            "      [XodoJumpWin]::SetCursorPos($cx, $cy) | Out-Null",
+            "      [XodoJumpWin]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)",
+            "      [XodoJumpWin]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)",
+            "      Start-Sleep -Milliseconds 180",
+            "      [XodoJumpWin]::SetCursorPos($pt.X, $pt.Y) | Out-Null",
+            "      $clickedBox = $true",
+            "    }",
+            "  }",
+            "} catch {}",
+            "if (-not $clickedBox) {",
+            "  [XodoJumpWin]::SendCtrlG()",
+            "  Start-Sleep -Milliseconds 180",
+            "}",
+            "[System.Windows.Forms.SendKeys]::SendWait('{HOME}+{END}{BACKSPACE}')",
+            "Start-Sleep -Milliseconds 60",
+            "[System.Windows.Forms.SendKeys]::SendWait(\"$pdfPage\")",
+            "Start-Sleep -Milliseconds 80",
+            "[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')",
+            "Write-Output \"JUMPED:$pdfPage\"",
+        ].join('\n');
+
+        const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+        const out = await runExec('powershell', ['-NoProfile', '-STA', '-EncodedCommand', encoded]);
+        return String(out || '').trim();
+    };
+
+    try {
+        let res = await focusAndJumpInXodo();
+        if (res.includes('NO_XODO') && lastActiveStudent?.sourcePdfPath && fs.existsSync(lastActiveStudent.sourcePdfPath)) {
+            await shell.openPath(lastActiveStudent.sourcePdfPath);
+            await new Promise(r => setTimeout(r, 1800));
+            res = await focusAndJumpInXodo();
+        }
+        if (res.includes('JUMPED')) {
+            return { ok: true, page: targetPage };
+        }
+        return { ok: false, error: 'لم يتم العثور على نافذة Xodo مفتوحة' };
+    } catch (err) {
+        return { ok: false, error: err?.message || 'تعذر فتح الصفحة في Xodo' };
+    }
+});
+
+ipcMain.handle('tracker:set-size', (_event, { width, anchorRight } = {}) => {
+    if (!trackerWindow || trackerWindow.isDestroyed()) return { ok: false };
+    const ratio = 460 / 720;
+    const primary = screen.getPrimaryDisplay().workArea;
+    const maxW = Math.min(primary.width - 20, Math.round((primary.height - 20) * ratio));
+    const clampedW = Math.max(320, Math.min(Math.round(Number(width) || 460), maxW));
+    const clampedH = Math.round(clampedW / ratio);
+    const b = trackerWindow.getBounds();
+    let nextX = anchorRight ? (b.x + b.width - clampedW) : b.x;
+    nextX = Math.max(primary.x, Math.min(nextX, primary.x + primary.width - clampedW));
+    const nextY = Math.max(primary.y, Math.min(b.y, primary.y + primary.height - clampedH));
+    trackerWindow.setBounds({ x: nextX, y: nextY, width: clampedW, height: clampedH });
+    return { ok: true, width: clampedW, height: clampedH };
+});
+
 ipcMain.on('tracker:fallback-audio', (_event, pcmBytes) => {
     if (trackerController && trackerController.isActive()) {
         trackerController.pushAudioChunk(pcmBytes);
