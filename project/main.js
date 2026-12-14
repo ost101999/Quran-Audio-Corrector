@@ -697,6 +697,7 @@ function ensureTrackerWindow() {
     trackerWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     if (process.platform === 'darwin') trackerWindow.setAlwaysOnTop(true, 'floating');
     else trackerWindow.setAlwaysOnTop(true, 'screen-saver');
+    trackerWindow.setAspectRatio(width / height);
 
     const saveTrackerBounds = () => {
         if (!trackerWindow || trackerWindow.isDestroyed()) return;

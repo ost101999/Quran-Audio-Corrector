@@ -301,7 +301,7 @@ export default function TrackerMushafView() {
     if (!host || mushafLines.length === 0 || boxWidth < 80) return;
 
     const availW = Math.max(200, boxWidth - 14);
-    const baseFontPx = Math.max(18.5, Math.min(25, availW * 0.058));
+    const baseFontPx = Math.max(16, Math.min(48, availW * 0.058));
     const nextMap: Record<number, LineLayoutInfo> = {};
 
     host.style.fontFamily = MUSHAF_FONT_FAMILY;
@@ -725,8 +725,8 @@ export default function TrackerMushafView() {
                 onBlur={commitFooterPageEdit}
                 title="انقر لتغيير رقم الصفحة"
                 dir="ltr"
-                style={{ fontFamily: DIGITS_FONT_FAMILY }}
-                className="w-11 text-center bg-transparent border-none text-[15px] font-bold text-[#52390D] tabular-nums focus:outline-none cursor-pointer selection:bg-[#B89452]/30"
+                style={{ fontFamily: MUSHAF_FONT_FAMILY }}
+                className="w-11 text-center bg-transparent border-none text-[13px] font-bold text-[#52390D] tabular-nums focus:outline-none cursor-pointer selection:bg-[#B89452]/30"
               />
             </form>
 
@@ -739,17 +739,6 @@ export default function TrackerMushafView() {
             >
               <ChevronLeft size={14} />
             </button>
-
-            {isPeeking && displayedPage !== latestTrackedPageRef.current && (
-              <button
-                type="button"
-                onClick={() => cancelPeek(true)}
-                title="العودة لصفحة القراءة الحالية"
-                className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/20 hover:bg-emerald-700/30 text-emerald-950 border border-emerald-700/40 transition-colors"
-              >
-                رجوع
-              </button>
-            )}
           </div>
         </div>
       </div>
