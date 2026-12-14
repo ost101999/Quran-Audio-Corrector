@@ -33,10 +33,13 @@ function createTrackerController({
     onSaveReport,
     beforePdfWrite,
 }) {
+    // Flip to false when ready to re-enable mistake alerts and PDF annotation writing
+    const TRACKING_ONLY_MODE = true;
     const WINDOW_BYTES = 24000 * 2 * 4.8; // 4.8 seconds @ 24kHz mono PCM16
     const MAX_RING_BYTES = 24000 * 2 * 5.6;
 
     let quranData = null;
+    let quranPageLines = null;
     let wordIndex = null;
     let trackerEngineMod = null;
     let session = null;
@@ -56,6 +59,16 @@ function createTrackerController({
         if (!quranData) {
             const jsonPath = unpackAsarPath(path.join(baseDir, 'core', 'quran-pages.json'));
             quranData = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+        }
+        if (!quranPageLines) {
+            try {
+                const linesPath = unpackAsarPath(path.join(baseDir, 'core', 'quran-page-lines.json'));
+                if (fs.existsSync(linesPath)) {
+                    quranPageLines = JSON.parse(fs.readFileSync(linesPath, 'utf8'));
+                }
+            } catch {
+                quranPageLines = null;
+            }
         }
         if (!trackerEngineMod) {
             const engPath = unpackAsarPath(path.join(baseDir, 'core', 'quran-tracker-engine.mjs'));
@@ -80,9 +93,10 @@ function createTrackerController({
         };
         return {
             active,
+            trackingOnly: TRACKING_ONLY_MODE,
             asrStatus: { ...asrStatus },
             student: { ...currentStudent },
-            position: pos,
+            position: TRACKING_ONLY_MODE ? { ...pos, mistakes: [] } : pos,
         };
     };
 
@@ -153,7 +167,7 @@ function createTrackerController({
                     if (active && session && !tr.silent && tr.text) {
                         const res = session.processTranscript(tr.text, Date.now());
                         emitState();
-                        if (res.newMistake && onMistakeAlert) {
+                        if (!TRACKING_ONLY_MODE && res.newMistake && onMistakeAlert) {
                             onMistakeAlert(res.newMistake, getSnapshotState());
                         }
                     }
@@ -198,7 +212,7 @@ function createTrackerController({
         clearAudioRing();
 
         let saveResult = { ok: true, written: 0 };
-        if (wasActive && saveToPdf && session && currentStudent.sourcePdfPath) {
+        if (!TRACKING_ONLY_MODE && wasActive && saveToPdf && session && currentStudent.sourcePdfPath) {
             const activeMistakes = session.getActiveMistakes();
             if (activeMistakes.length > 0) {
                 try {
@@ -285,10 +299,50 @@ function createTrackerController({
                 words,
             };
         });
+        const pageLinesObj = quranPageLines?.pages?.[p - 1] || null;
+        const resolveWordFlatIdx = (surahId, ayahNum, wordOrd) => {
+            const start = wordIndex.ayahStartIdx.get(`${surahId}:${ayahNum}`);
+            if (start == null) return null;
+            let flat = start;
+            const target = start + wordOrd;
+            while (
+                flat < target &&
+                flat + 1 < wordIndex.words.length &&
+                wordIndex.words[flat + 1].surah === surahId &&
+                wordIndex.words[flat + 1].ayah === ayahNum
+            ) {
+                flat++;
+            }
+            return flat;
+        };
+
+        const mushafLines = pageLinesObj
+            ? (pageLinesObj.lines || []).map(ln => ({
+                l: ln.l,
+                items: (ln.items || []).map(it => {
+                    if (it.e !== undefined) {
+                        return { kind: 'end', e: it.e, s: it.s, a: it.a };
+                    }
+                    if (it.m) {
+                        return { kind: 'mark', t: it.t, s: it.s, a: it.a };
+                    }
+                    return {
+                        kind: 'word',
+                        t: it.t,
+                        s: it.s,
+                        a: it.a,
+                        flatIdx: resolveWordFlatIdx(it.s, it.a, Number(it.w) || 0),
+                    };
+                }),
+            }))
+            : [];
+
         return {
             page: p,
             surahs: quranData.surahs,
             ayahs: ayahsWithWords,
+            mushafLines,
+            surahStarts: pageLinesObj?.surahStarts || [],
         };
     };
 

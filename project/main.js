@@ -658,16 +658,14 @@ function createMacAppMenu() {
 function ensureTrackerWindow() {
     if (trackerWindow && !trackerWindow.isDestroyed()) return trackerWindow;
 
-    const savedHud = loadHudState();
-    const savedTB = savedHud?.trackerBounds || {};
     const primary = screen.getPrimaryDisplay().workArea;
-    const width = Math.max(340, Math.min(Number(savedTB.width) || 440, primary.width - 40));
-    const height = Math.max(440, Math.min(Number(savedTB.height) || 640, primary.height - 40));
-    const defaultX = primary.x + 24;
+    const width = Math.max(360, Math.min(460, primary.width - 40));
+    const height = Math.max(520, Math.min(720, primary.height - 40));
+    const defaultX = primary.x + 16;
     const defaultY = primary.y + Math.round((primary.height - height) / 2);
     const pos = clampHudCoordinates(
-        Number.isFinite(Number(savedTB.x)) ? savedTB.x : defaultX,
-        Number.isFinite(Number(savedTB.y)) ? savedTB.y : defaultY,
+        defaultX,
+        defaultY,
         width,
         height
     );
@@ -699,6 +697,7 @@ function ensureTrackerWindow() {
     trackerWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     if (process.platform === 'darwin') trackerWindow.setAlwaysOnTop(true, 'floating');
     else trackerWindow.setAlwaysOnTop(true, 'screen-saver');
+    trackerWindow.setOpacity(0.6);
 
     const saveTrackerBounds = () => {
         if (!trackerWindow || trackerWindow.isDestroyed()) return;
@@ -738,9 +737,11 @@ function ensureTrackerWindow() {
 function showTrackerWindowInactive() {
     const win = ensureTrackerWindow();
     if (!win || win.isDestroyed()) return;
+    win.setOpacity(0.6);
     if (win.webContents.isLoading()) {
         win.once('ready-to-show', () => {
             if (win && !win.isDestroyed()) {
+                win.setOpacity(0.6);
                 win.setSkipTaskbar(true);
                 win.showInactive();
             }
