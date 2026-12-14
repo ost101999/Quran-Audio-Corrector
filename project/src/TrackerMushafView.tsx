@@ -56,6 +56,7 @@ interface TrackerPosition {
   ayah: number;
   wordIdx: number;
   uthmaniWord: string;
+  offTrack?: boolean;
 }
 
 interface TrackerSnapshotState {
@@ -364,6 +365,7 @@ export default function TrackerMushafView() {
   const isLoadingModel = asr?.state === 'starting' || asr?.state === 'loading' || asr?.state === 'downloading';
   const isReady = asr?.state === 'ready';
   const isIntroSpecialPage = displayedPage <= 2;
+  const isOffTrack = Boolean(isLocked && !isPeeking && pos?.offTrack);
 
   // Map active cursor word -> entire active line number so transition glides line-by-line
   const activeLineNumber = useMemo(() => {
@@ -395,11 +397,13 @@ export default function TrackerMushafView() {
     rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
   }, [activeLineNumber, lineLayouts, boxWidth]);
 
-  const statusDotClass = isReady
-    ? 'bg-emerald-600 shadow-[0_0_8px_rgba(5,150,105,0.75)]'
-    : isLoadingModel
-      ? 'bg-amber-500 animate-pulse'
-      : 'bg-rose-600';
+  const statusDotClass = isOffTrack
+    ? 'bg-rose-600 shadow-[0_0_10px_rgba(225,29,72,0.85)]'
+    : isReady
+      ? 'bg-emerald-600 shadow-[0_0_8px_rgba(5,150,105,0.75)]'
+      : isLoadingModel
+        ? 'bg-amber-500 animate-pulse'
+        : 'bg-rose-600';
 
   const chromeOpacity = Math.min(1, pageOpacity + 0.08);
 
@@ -560,11 +564,17 @@ export default function TrackerMushafView() {
                         transform: `translate3d(0, ${bandRect.top}px, 0)`,
                         height: `${bandRect.height}px`,
                         opacity: bandRect.visible ? 1 : 0,
-                        background: 'linear-gradient(90deg, rgba(253, 249, 238, 0.98) 0%, rgba(236, 253, 245, 0.99) 50%, rgba(253, 249, 238, 0.98) 100%)',
-                        border: '1px solid rgba(5, 150, 105, 0.42)',
-                        boxShadow: '0 4px 16px -4px rgba(5, 150, 105, 0.24)',
+                        background: isOffTrack
+                          ? 'linear-gradient(90deg, rgba(254, 242, 242, 0.98) 0%, rgba(254, 215, 215, 0.99) 50%, rgba(254, 242, 242, 0.98) 100%)'
+                          : 'linear-gradient(90deg, rgba(253, 249, 238, 0.98) 0%, rgba(236, 253, 245, 0.99) 50%, rgba(253, 249, 238, 0.98) 100%)',
+                        border: isOffTrack
+                          ? '1px solid rgba(225, 29, 72, 0.72)'
+                          : '1px solid rgba(5, 150, 105, 0.42)',
+                        boxShadow: isOffTrack
+                          ? '0 4px 20px -2px rgba(225, 29, 72, 0.35)'
+                          : '0 4px 16px -4px rgba(5, 150, 105, 0.24)',
                         transition:
-                          'transform 700ms cubic-bezier(0.22, 1, 0.36, 1), height 520ms cubic-bezier(0.22, 1, 0.36, 1), opacity 520ms ease',
+                          'transform 700ms cubic-bezier(0.22, 1, 0.36, 1), height 520ms cubic-bezier(0.22, 1, 0.36, 1), opacity 520ms ease, border-color 450ms ease, box-shadow 450ms ease',
                       }}
                       className="pointer-events-none absolute inset-x-0 top-0 z-0 rounded-lg"
                     />
