@@ -47,6 +47,7 @@ function createTrackerController({
 
     let active = false;
     let currentStudent = { id: '', name: '', sourcePdfPath: '' };
+    let lastTrackedMushafKey = '';
     let asrStatus = { state: 'stopped', device: '', loadMs: 0, error: '' };
     let ringChunks = [];
     let ringByteLen = 0;
@@ -136,7 +137,13 @@ function createTrackerController({
         });
     };
 
-    const start = async ({ student, startPage, startSurah } = {}) => {
+    const normalizeMushafKey = (mushafKey, student) => {
+        return String(mushafKey || student?.sourcePdfPath || student?.id || student?.name || '')
+            .trim()
+            .toLowerCase();
+    };
+
+    const start = async ({ student, mushafKey, startPage, startSurah } = {}) => {
         await ensureDataAndEngine();
         if (student) {
             currentStudent = {
@@ -146,11 +153,18 @@ function createTrackerController({
             };
         }
 
-        if (!session || !active) {
+        const nextKey = normalizeMushafKey(mushafKey, student || currentStudent);
+        const isDifferentMushaf = Boolean(nextKey && lastTrackedMushafKey && nextKey !== lastTrackedMushafKey);
+        if (!session || isDifferentMushaf || Number.isInteger(startPage) || Number.isInteger(startSurah)) {
             session = new trackerEngineMod.QuranTrackerSession(wordIndex, {
                 startPage: Number.isInteger(startPage) ? startPage : undefined,
                 startSurah: Number.isInteger(startSurah) ? startSurah : undefined,
             });
+        } else {
+            session.prepareResume?.();
+        }
+        if (nextKey) {
+            lastTrackedMushafKey = nextKey;
         }
 
         clearAudioRing();
@@ -256,6 +270,11 @@ function createTrackerController({
             name: student?.name || '',
             sourcePdfPath: student?.sourcePdfPath || '',
         };
+        const newKey = normalizeMushafKey('', currentStudent);
+        if (newKey && lastTrackedMushafKey && newKey !== lastTrackedMushafKey) {
+            session = null;
+            lastTrackedMushafKey = newKey;
+        }
         if (active) emitState();
     };
 

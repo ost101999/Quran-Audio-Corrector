@@ -697,7 +697,6 @@ function ensureTrackerWindow() {
     trackerWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     if (process.platform === 'darwin') trackerWindow.setAlwaysOnTop(true, 'floating');
     else trackerWindow.setAlwaysOnTop(true, 'screen-saver');
-    trackerWindow.setOpacity(0.6);
 
     const saveTrackerBounds = () => {
         if (!trackerWindow || trackerWindow.isDestroyed()) return;
@@ -737,11 +736,9 @@ function ensureTrackerWindow() {
 function showTrackerWindowInactive() {
     const win = ensureTrackerWindow();
     if (!win || win.isDestroyed()) return;
-    win.setOpacity(0.6);
     if (win.webContents.isLoading()) {
         win.once('ready-to-show', () => {
             if (win && !win.isDestroyed()) {
-                win.setOpacity(0.6);
                 win.setSkipTaskbar(true);
                 win.showInactive();
             }
@@ -762,7 +759,31 @@ async function startTrackerSession(studentPayload) {
         };
     }
     showTrackerWindowInactive();
-    return trackerController.start({ student: lastActiveStudent });
+
+    let mushafKey = lastActiveStudent.sourcePdfPath || lastActiveStudent.name || '';
+    if (!studentPayload) {
+        try {
+            const detected = await Promise.race([
+                detectActivePdfApp(),
+                new Promise(resolve => setTimeout(() => resolve(null), 400)),
+            ]);
+            if (detected) {
+                const store = loadLiveCore('./core/session-store');
+                const match = store.matchWindowTitleToStudent(detected.title, detected.filePath);
+                if (match?.sourcePdfPath) lastKnownDetectedPdf = match.sourcePdfPath;
+                if (match?.studentName) {
+                    lastActiveStudent = {
+                        id: match.studentId || '',
+                        name: match.studentName,
+                        sourcePdfPath: match.sourcePdfPath || '',
+                    };
+                }
+                mushafKey = detected.filePath || detected.title || lastActiveStudent.sourcePdfPath || lastActiveStudent.name || '';
+            }
+        } catch { /* ignore detection failures */ }
+    }
+
+    return trackerController.start({ student: lastActiveStudent, mushafKey });
 }
 
 async function stopTrackerSession() {

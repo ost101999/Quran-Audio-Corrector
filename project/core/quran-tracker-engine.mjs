@@ -452,6 +452,14 @@ export class QuranTrackerSession {
         return this.getPositionState();
     }
 
+    prepareResume() {
+        this.explicitWordLock = false;
+        this.pendingMismatch = null;
+        this.pendingSkip = null;
+        this.seenStrongWordsSet.clear();
+        return this.getPositionState();
+    }
+
     dismissMistake(mistakeId) {
         const m = this.mistakes.find(x => x.id === mistakeId);
         if (!m) return false;
