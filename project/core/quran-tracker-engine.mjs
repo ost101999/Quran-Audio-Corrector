@@ -547,16 +547,28 @@ export class QuranTrackerSession {
 
     _autoLocate(spokenTokens) {
         if (spokenTokens.length < 3) return null;
-        const candidates = new Set();
+
+        // Collect all bigram hit lists and sort rarest-first so common openings
+        // (e.g. "الذين آمنوا", "إن الله") never starve late Surahs in Juz 28-30.
+        const bigramHitsList = [];
         for (let i = 0; i < spokenTokens.length - 1; i++) {
             const bg = `${toPhoneticSkeleton(spokenTokens[i])} ${toPhoneticSkeleton(spokenTokens[i + 1])}`;
             const hits = this.index.bigramMap.get(bg);
-            if (!hits) continue;
-            for (const h of hits) {
-                if (candidates.size >= 240) break;
+            if (hits && hits.length > 0) {
+                bigramHitsList.push({ hits });
+            }
+        }
+        if (bigramHitsList.length === 0) return null;
+        bigramHitsList.sort((a, b) => a.hits.length - b.hits.length);
+
+        const candidates = new Set();
+        for (const entry of bigramHitsList) {
+            if (candidates.size >= 40 && entry.hits.length > 260) continue;
+            for (const h of entry.hits) {
+                if (candidates.size >= 320) break;
                 candidates.add(h);
             }
-            if (candidates.size >= 240) break;
+            if (candidates.size >= 320) break;
         }
 
         if (candidates.size === 0) return null;
@@ -564,15 +576,15 @@ export class QuranTrackerSession {
         const scored = [];
 
         for (const candStart of candidates) {
-            const lo = Math.max(0, candStart - 3);
-            const hi = Math.min(words.length, candStart + spokenTokens.length + 8);
+            const lo = Math.max(0, candStart - spokenTokens.length - 3);
+            const hi = Math.min(words.length, candStart + spokenTokens.length + 6);
             const slice = words.slice(lo, hi);
             const aln = alignWindow(spokenTokens, slice);
             const matchedCount = aln.ops.filter(o => o.type === 'match').length;
             if (matchedCount < 3) continue;
 
             const ratio = matchedCount / spokenTokens.length;
-            if (ratio < 0.6) continue;
+            if (ratio < 0.45 && matchedCount < 5) continue;
 
             let bonus = 0;
             const endFlatIdx = lo + Math.max(0, aln.endTargetOffset);
@@ -608,11 +620,12 @@ export class QuranTrackerSession {
     }
 
     _confirmAutoLock(located, nowMs) {
-        if (!located || located.matchedCount < 4) return false;
+        if (!located || located.matchedCount < 3) return false;
+        if (located.matchedCount < 4 && located.ambiguous) return false;
         const locWord = this.index.words[located.endFlatIdx];
         if (!locWord) return false;
 
-        if (located.matchedCount >= 6 && !located.ambiguous) {
+        if (located.matchedCount >= 5 && !located.ambiguous) {
             this.autoLockCandidate = null;
             return true;
         }
@@ -620,10 +633,10 @@ export class QuranTrackerSession {
         const cand = this.autoLockCandidate;
         if (
             cand &&
-            nowMs - cand.at <= 6000 &&
+            nowMs - cand.at <= 7000 &&
             locWord.surah === cand.surah &&
-            located.endFlatIdx >= cand.endFlatIdx - 6 &&
-            located.endFlatIdx <= cand.endFlatIdx + 35
+            located.endFlatIdx >= cand.endFlatIdx - 10 &&
+            located.endFlatIdx <= cand.endFlatIdx + 45
         ) {
             this.autoLockCandidate = null;
             return true;
