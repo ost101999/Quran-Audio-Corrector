@@ -379,7 +379,9 @@ export default function TrackerMushafView() {
 
   // Map active cursor word -> entire active line number so transition glides line-by-line
   const activeLineNumber = useMemo(() => {
-    if (!isLocked || isPeeking || !pos || pos.page !== displayedPage) return null;
+    if (!isLocked || isPeeking || !pos || pos.page !== displayedPage || mushafLines.length === 0) {
+      return null;
+    }
     for (const ln of mushafLines) {
       for (const it of ln.items) {
         if (it.kind === 'word' && it.flatIdx === pos.cursorIdx) {
@@ -387,7 +389,32 @@ export default function TrackerMushafView() {
         }
       }
     }
-    return null;
+    let bestLine: number | null = null;
+    let bestDist = Infinity;
+    for (const ln of mushafLines) {
+      for (const it of ln.items) {
+        if (it.kind === 'word' && it.s === pos.surah && it.a === pos.ayah) {
+          const dist = it.flatIdx != null ? Math.abs(it.flatIdx - pos.cursorIdx) : 999999;
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestLine = ln.l;
+          }
+        }
+      }
+    }
+    if (bestLine !== null) return bestLine;
+    for (const ln of mushafLines) {
+      for (const it of ln.items) {
+        if (it.kind === 'word' && it.flatIdx != null) {
+          const dist = Math.abs(it.flatIdx - pos.cursorIdx);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestLine = ln.l;
+          }
+        }
+      }
+    }
+    return bestLine;
   }, [isLocked, isPeeking, pos, displayedPage, mushafLines]);
 
   const activeLineIdx = useMemo(
@@ -401,17 +428,27 @@ export default function TrackerMushafView() {
       setBandRect(prev => (prev.visible ? { ...prev, visible: false } : prev));
       return;
     }
-    const rowEl = lineRowRefs.current[activeLineNumber];
-    if (!rowEl) return;
-
-    const lineH = Math.max(24, rowEl.offsetHeight);
-    setBandRect({
-      top: rowEl.offsetTop - Math.round(lineH * 1.15),
-      height: Math.round(lineH * 3.3),
-      visible: true,
-    });
-    rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-  }, [activeLineNumber, lineLayouts, boxWidth]);
+    let rafId: number | null = null;
+    const measure = () => {
+      const rowEl = lineRowRefs.current[activeLineNumber];
+      if (!rowEl) return;
+      if (rowEl.offsetHeight === 0) {
+        rafId = window.requestAnimationFrame(measure);
+        return;
+      }
+      const lineH = Math.max(24, rowEl.offsetHeight);
+      setBandRect({
+        top: rowEl.offsetTop - Math.round(lineH * 1.15),
+        height: Math.round(lineH * 3.3),
+        visible: true,
+      });
+      rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    };
+    measure();
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [activeLineNumber, lineLayouts, boxWidth, mushafLines, displayedPage, fontLoadedTick]);
 
   const startCornerResize = useCallback((corner: 'bottom-left' | 'bottom-right', ev: React.PointerEvent<HTMLDivElement>) => {
     ev.preventDefault();
@@ -548,14 +585,19 @@ export default function TrackerMushafView() {
                   خارج المسار
                 </button>
               )}
-              {!isLoadingModel && !isOffTrack && isReady && !isLocked && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 animate-pulse shrink-0 whitespace-nowrap">
-                  جاري الاستماع...
+              {!isLoadingModel && !isOffTrack && isReady && isPeeking && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-[#7C5613] border border-amber-600/30 shrink-0 whitespace-nowrap">
+                  تصفح
                 </span>
               )}
-              {!isLoadingModel && !isOffTrack && isReady && isLocked && (
+              {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && (
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 shrink-0">
                   يتتبع
+                </span>
+              )}
+              {!isLoadingModel && !isOffTrack && isReady && !isPeeking && (!isLocked || activeLineNumber === null) && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 animate-pulse shrink-0 whitespace-nowrap">
+                  جاري الاستماع...
                 </span>
               )}
             </div>

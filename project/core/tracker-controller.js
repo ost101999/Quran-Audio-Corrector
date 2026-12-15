@@ -8,6 +8,46 @@ function unpackAsarPath(p) {
     return String(p || '').replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
 }
 
+function syncWordIndexPagesWithMushafLines(wordIndex, quranPageLines) {
+    if (!wordIndex?.words?.length || !Array.isArray(quranPageLines?.pages)) return;
+    const resolveWordFlatIdx = (surahId, ayahNum, wordOrd) => {
+        const start = wordIndex.ayahStartIdx.get(`${surahId}:${ayahNum}`);
+        if (start == null) return null;
+        let flat = start;
+        const target = start + wordOrd;
+        while (
+            flat < target &&
+            flat + 1 < wordIndex.words.length &&
+            wordIndex.words[flat + 1].surah === surahId &&
+            wordIndex.words[flat + 1].ayah === ayahNum
+        ) {
+            flat++;
+        }
+        return flat;
+    };
+
+    for (let i = 0; i < quranPageLines.pages.length; i++) {
+        const pageObj = quranPageLines.pages[i];
+        const pageNum = Number(pageObj?.page) || (i + 1);
+        for (const ln of (pageObj?.lines || [])) {
+            for (const it of (ln?.items || [])) {
+                if (it.e !== undefined || it.m) continue;
+                const flat = resolveWordFlatIdx(it.s, it.a, Number(it.w) || 0);
+                if (flat != null && wordIndex.words[flat]?.surah === it.s && wordIndex.words[flat]?.ayah === it.a) {
+                    wordIndex.words[flat].page = pageNum;
+                }
+            }
+        }
+    }
+
+    wordIndex.pageStartIdx.clear();
+    for (const w of wordIndex.words) {
+        if (!wordIndex.pageStartIdx.has(w.page)) {
+            wordIndex.pageStartIdx.set(w.page, w.idx);
+        }
+    }
+}
+
 function pcm16HasSpeech(bytes, threshold = 0.0012) {
     if (!bytes || bytes.length < 320) return false;
     const sampleCount = Math.floor(bytes.length / 2);
@@ -77,6 +117,7 @@ function createTrackerController({
         }
         if (!wordIndex) {
             wordIndex = trackerEngineMod.buildQuranWordIndex(quranData);
+            syncWordIndexPagesWithMushafLines(wordIndex, quranPageLines);
         }
     };
 
@@ -393,6 +434,7 @@ function createTrackerController({
     const setAutoDetect = async () => {
         await ensureDataAndEngine();
         if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
+        clearAudioRing();
         session.setAutoDetectMode();
         emitState();
         return getSnapshotState();
@@ -424,4 +466,5 @@ function createTrackerController({
 
 module.exports = {
     createTrackerController,
+    syncWordIndexPagesWithMushafLines,
 };

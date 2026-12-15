@@ -666,6 +666,7 @@ export class QuranTrackerSession {
             }
             this.cursorIdx = located.endFlatIdx;
             this.locked = true;
+            this.seenStrongWordsSet.add(this.cursorIdx);
             this.autoLockCandidate = null;
             this.pendingMismatch = null;
             this.lastMatchedAtMs = nowMs;
