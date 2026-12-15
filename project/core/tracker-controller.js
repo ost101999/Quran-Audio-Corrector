@@ -35,8 +35,8 @@ function createTrackerController({
 }) {
     // Flip to false when ready to re-enable mistake alerts and PDF annotation writing
     const TRACKING_ONLY_MODE = true;
-    const WINDOW_BYTES = 24000 * 2 * 3.0; // 3.0 seconds @ 24kHz mono PCM16
-    const MAX_RING_BYTES = 24000 * 2 * 3.6;
+    const WINDOW_BYTES = 24000 * 2 * 3.6; // 3.6 seconds @ 24kHz mono PCM16
+    const MAX_RING_BYTES = 24000 * 2 * 4.2;
 
     let quranData = null;
     let quranPageLines = null;

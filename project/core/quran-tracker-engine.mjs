@@ -410,6 +410,7 @@ export class QuranTrackerSession {
         this.offTrack = false;
         this.offTrackPendingAt = 0;
         this.offTrackTargetIdx = null;
+        this.autoLockCandidate = null;
 
         if (Number.isInteger(opts.startSurah) && this.index.surahStartIdx.has(opts.startSurah)) {
             this.hintSurah = opts.startSurah;
@@ -435,6 +436,7 @@ export class QuranTrackerSession {
         this.offTrack = false;
         this.offTrackPendingAt = 0;
         this.offTrackTargetIdx = null;
+        this.autoLockCandidate = null;
         return this.getPositionState();
     }
 
@@ -465,6 +467,7 @@ export class QuranTrackerSession {
         this.offTrack = false;
         this.offTrackPendingAt = 0;
         this.offTrackTargetIdx = null;
+        this.autoLockCandidate = null;
         return this.getPositionState();
     }
 
@@ -478,6 +481,7 @@ export class QuranTrackerSession {
         this.offTrack = false;
         this.offTrackPendingAt = 0;
         this.offTrackTargetIdx = null;
+        this.autoLockCandidate = null;
         return this.getPositionState();
     }
 
@@ -549,14 +553,15 @@ export class QuranTrackerSession {
             const hits = this.index.bigramMap.get(bg);
             if (!hits) continue;
             for (const h of hits) {
-                if (candidates.size >= 120) break;
+                if (candidates.size >= 240) break;
                 candidates.add(h);
             }
+            if (candidates.size >= 240) break;
         }
 
         if (candidates.size === 0) return null;
         const words = this.index.words;
-        let best = null;
+        const scored = [];
 
         for (const candStart of candidates) {
             const lo = Math.max(0, candStart - 3);
@@ -570,25 +575,66 @@ export class QuranTrackerSession {
             if (ratio < 0.6) continue;
 
             let bonus = 0;
-            const endWord = slice[Math.max(0, aln.endTargetOffset)];
             const endFlatIdx = lo + Math.max(0, aln.endTargetOffset);
+            const endWord = words[endFlatIdx] || slice[Math.max(0, aln.endTargetOffset)];
             if (this.hintPage && endWord && Math.abs(endWord.page - this.hintPage) <= 2) bonus += 1.5;
             if (this.hintSurah && endWord && endWord.surah === this.hintSurah) bonus += 1.2;
             if (this.locked && this.cursorIdx >= 0 && endFlatIdx >= this.cursorIdx && endFlatIdx <= this.cursorIdx + 220) {
                 bonus += 1.8;
             }
 
-            const totalScore = aln.score + bonus;
-            if (!best || totalScore > best.totalScore) {
-                best = {
-                    totalScore,
-                    matchedCount,
-                    endFlatIdx: lo + Math.max(0, aln.endTargetOffset),
-                };
-            }
+            scored.push({
+                totalScore: aln.score + bonus,
+                matchedCount,
+                endFlatIdx,
+                surah: endWord ? endWord.surah : 0,
+            });
         }
 
-        return best;
+        if (scored.length === 0) return null;
+        scored.sort((a, b) => b.totalScore - a.totalScore);
+        const best = scored[0];
+        const secondBest = scored.find(
+            c => c.surah !== best.surah || Math.abs(c.endFlatIdx - best.endFlatIdx) > 30
+        ) || null;
+        const ambiguous = Boolean(secondBest && best.totalScore - secondBest.totalScore < 1.5);
+
+        return {
+            totalScore: best.totalScore,
+            matchedCount: best.matchedCount,
+            endFlatIdx: best.endFlatIdx,
+            ambiguous,
+        };
+    }
+
+    _confirmAutoLock(located, nowMs) {
+        if (!located || located.matchedCount < 4) return false;
+        const locWord = this.index.words[located.endFlatIdx];
+        if (!locWord) return false;
+
+        if (located.matchedCount >= 6 && !located.ambiguous) {
+            this.autoLockCandidate = null;
+            return true;
+        }
+
+        const cand = this.autoLockCandidate;
+        if (
+            cand &&
+            nowMs - cand.at <= 6000 &&
+            locWord.surah === cand.surah &&
+            located.endFlatIdx >= cand.endFlatIdx - 6 &&
+            located.endFlatIdx <= cand.endFlatIdx + 35
+        ) {
+            this.autoLockCandidate = null;
+            return true;
+        }
+
+        this.autoLockCandidate = {
+            surah: locWord.surah,
+            endFlatIdx: located.endFlatIdx,
+            at: nowMs,
+        };
+        return false;
     }
 
     processTranscript(rawTranscript, nowMs = Date.now()) {
@@ -615,11 +661,12 @@ export class QuranTrackerSession {
             }
 
             const located = this._autoLocate(spokenTokens);
-            if (!located) {
+            if (!this._confirmAutoLock(located, nowMs)) {
                 return { state: this.getPositionState(), newMistake: null, matched: false };
             }
             this.cursorIdx = located.endFlatIdx;
             this.locked = true;
+            this.autoLockCandidate = null;
             this.pendingMismatch = null;
             this.lastMatchedAtMs = nowMs;
             this.unmatchedStreak = 0;
@@ -636,7 +683,7 @@ export class QuranTrackerSession {
 
         const words = this.index.words;
         const lookahead = this.trackingOnly ? 45 : 24;
-        const winStart = Math.max(0, this.cursorIdx - 8);
+        const winStart = Math.max(0, this.cursorIdx - 20);
         const winEnd = Math.min(words.length, this.cursorIdx + lookahead);
         const windowSlice = words.slice(winStart, winEnd);
         const aln = alignWindow(spokenTokens, windowSlice);
@@ -912,12 +959,13 @@ export class QuranTrackerSession {
         }
 
         // If user only opened a surah/page context (haven't clicked a word or matched words here yet)
-        // and the student begins reading elsewhere (e.g. ayah 118 of the surah or mid-page), snap cleanly.
+        // and the student begins reading elsewhere (e.g. ayah 118 of the surah or mid-page), snap cleanly after confirmation.
         if (this.seenStrongWordsSet.size === 0 && !this.explicitWordLock && spokenTokens.length >= 3) {
             const located = this._autoLocate(spokenTokens);
-            if (located && located.matchedCount >= 4) {
+            if (this._confirmAutoLock(located, nowMs)) {
                 this.cursorIdx = located.endFlatIdx;
                 this.locked = true;
+                this.autoLockCandidate = null;
                 this.pendingMismatch = null;
                 this.lastMatchedAtMs = nowMs;
                 this.unmatchedStreak = 0;

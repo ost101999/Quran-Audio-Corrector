@@ -390,7 +390,12 @@ export default function TrackerMushafView() {
     return null;
   }, [isLocked, isPeeking, pos, displayedPage, mushafLines]);
 
-  // Smoothly update floating solid highlight ribbon coordinates to match activeLineNumber
+  const activeLineIdx = useMemo(
+    () => (activeLineNumber !== null ? mushafLines.findIndex(l => l.l === activeLineNumber) : -1),
+    [activeLineNumber, mushafLines]
+  );
+
+  // Smoothly update floating 3-line feathered spotlight centered on activeLineNumber
   useLayoutEffect(() => {
     if (activeLineNumber === null) {
       setBandRect(prev => (prev.visible ? { ...prev, visible: false } : prev));
@@ -399,9 +404,10 @@ export default function TrackerMushafView() {
     const rowEl = lineRowRefs.current[activeLineNumber];
     if (!rowEl) return;
 
+    const lineH = Math.max(24, rowEl.offsetHeight);
     setBandRect({
-      top: Math.max(0, rowEl.offsetTop - 7),
-      height: Math.max(30, rowEl.offsetHeight + 14),
+      top: rowEl.offsetTop - Math.round(lineH * 1.15),
+      height: Math.round(lineH * 3.3),
       visible: true,
     });
     rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
@@ -525,14 +531,31 @@ export default function TrackerMushafView() {
                 }`}
               />
               {isLoadingModel && (
-                <span className="flex items-center gap-1 text-[10px] font-bold text-[#7C5613] shrink-0">
-                  <Loader2 size={11} className="animate-spin" />
+                <span className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-[#7C5613] border border-amber-600/30 shrink-0">
+                  <Loader2 size={10} className="animate-spin" />
                   <span>{asr?.state === 'downloading' ? 'تحميل' : 'تجهيز'}</span>
                 </span>
               )}
-              {isReady && asr?.device && (
-                <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-700/15 text-emerald-900 border border-emerald-700/25 shrink-0">
-                  {asr.device}
+              {!isLoadingModel && isOffTrack && (
+                <button
+                  type="button"
+                  onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
+                  title="اضغط للانتقال إلى موضع الطالب"
+                  className={`hud-no-drag text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600/15 text-rose-800 border border-rose-600/35 shrink-0 ${
+                    canAcceptOffTrackJump ? 'cursor-pointer hover:bg-rose-600/25' : ''
+                  }`}
+                >
+                  خارج المسار
+                </button>
+              )}
+              {!isLoadingModel && !isOffTrack && isReady && !isLocked && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 animate-pulse shrink-0 whitespace-nowrap">
+                  جاري الاستماع...
+                </span>
+              )}
+              {!isLoadingModel && !isOffTrack && isReady && isLocked && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 shrink-0">
+                  يتتبع
                 </span>
               )}
             </div>
@@ -545,7 +568,7 @@ export default function TrackerMushafView() {
                   const sId = Number(e.target.value);
                   void window.correctorAPI?.trackerSetSurah?.(sId);
                 }}
-                className="max-w-[130px] bg-[#FDF9EE] hover:bg-white text-[11px] font-bold text-[#3B2A10] rounded-lg py-1 px-2 truncate cursor-pointer focus:outline-none border border-[#B89452]/55"
+                className="max-w-[120px] bg-[#FDF9EE] hover:bg-white text-[11px] font-bold text-[#3B2A10] rounded-lg py-1 px-2 truncate cursor-pointer focus:outline-none border border-[#B89452]/55"
               >
                 {surahs.map(s => (
                   <option key={s.id} value={s.id} className="bg-[#FBF5E6] text-[#1B150E]">
@@ -563,8 +586,10 @@ export default function TrackerMushafView() {
                 title="تتبع تلقائي"
                 className={`p-1.5 rounded-lg transition-colors shrink-0 border ${
                   !isLocked
-                    ? 'bg-emerald-700/20 text-emerald-900 border-emerald-700/45'
-                    : 'bg-[#FDF9EE]/80 hover:bg-white text-[#5C4520] border-[#B89452]/40'
+                    ? 'bg-emerald-700/25 text-emerald-950 border-emerald-700/55 animate-pulse'
+                    : isReady
+                      ? 'bg-emerald-700/15 hover:bg-emerald-700/25 text-emerald-900 border-emerald-700/35'
+                      : 'bg-[#FDF9EE]/80 hover:bg-white text-[#5C4520] border-[#B89452]/40'
                 }`}
               >
                 <Compass size={13} />
@@ -628,28 +653,39 @@ export default function TrackerMushafView() {
                       isIntroSpecialPage ? 'justify-center gap-1.5 py-2' : 'justify-between'
                     }`}
                   >
-                    {/* Smooth 100%-Opaque Floating Active-Line Highlight Ribbon (feathered top & bottom edges) */}
+                    {/* Smooth 3-Line Feathered Spotlight (active line + 1 above + 1 below, borderless & seamless) */}
                     <div
                       aria-hidden
+                      onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
                       style={{
                         transform: `translate3d(0, ${bandRect.top}px, 0)`,
                         height: `${bandRect.height}px`,
                         opacity: bandRect.visible ? 1 : 0,
+                        border: 'none',
+                        boxShadow: 'none',
+                        borderRadius: 0,
                         background: isOffTrack
-                          ? 'linear-gradient(180deg, rgba(254, 226, 226, 0) 0%, rgba(254, 226, 226, 0.92) 24%, rgba(254, 210, 210, 0.98) 50%, rgba(254, 226, 226, 0.92) 76%, rgba(254, 226, 226, 0) 100%)'
-                          : 'linear-gradient(180deg, rgba(242, 250, 244, 0) 0%, rgba(240, 252, 244, 0.94) 24%, rgba(232, 251, 241, 0.99) 50%, rgba(240, 252, 244, 0.94) 76%, rgba(242, 250, 244, 0) 100%)',
-                        boxShadow: isOffTrack
-                          ? '0 0 18px 2px rgba(225, 29, 72, 0.18)'
-                          : '0 0 16px 2px rgba(5, 150, 105, 0.12)',
+                          ? 'linear-gradient(180deg, rgba(254,226,226,0) 0%, rgba(254,226,226,0.38) 18%, rgba(254,215,215,0.78) 35%, rgba(254,205,205,0.98) 50%, rgba(254,215,215,0.78) 65%, rgba(254,226,226,0.38) 82%, rgba(254,226,226,0) 100%)'
+                          : 'linear-gradient(180deg, rgba(240,252,244,0) 0%, rgba(240,252,244,0.38) 18%, rgba(236,253,245,0.78) 35%, rgba(232,251,241,0.98) 50%, rgba(236,253,245,0.78) 65%, rgba(240,252,244,0.38) 82%, rgba(240,252,244,0) 100%)',
                         transition:
-                          'transform 420ms cubic-bezier(0.22, 1, 0.36, 1), height 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity 360ms ease, box-shadow 350ms ease',
+                          'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), height 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease',
                       }}
-                      className="pointer-events-none absolute inset-x-0 top-0 z-0 rounded-lg"
+                      className={`${canAcceptOffTrackJump ? 'cursor-pointer' : 'pointer-events-none'} absolute inset-x-0 top-0 z-0`}
                     />
 
-                    {mushafLines.map((ln) => {
+                    {mushafLines.map((ln, rowIdx) => {
                       const startingSurahs = surahStartByLine.get(ln.l) || [];
                       const isActiveLine = activeLineNumber === ln.l;
+                      const dist = activeLineIdx >= 0 ? Math.abs(rowIdx - activeLineIdx) : 99;
+                      const lineOpacity =
+                        dist === 0
+                          ? 1
+                          : dist === 1
+                            ? Math.max(pageOpacity, 0.84)
+                            : dist === 2
+                              ? Math.min(1, pageOpacity + 0.08)
+                              : pageOpacity;
+                      const lineColor = dist === 0 ? '#0B0805' : dist === 1 ? '#1B140C' : '#2B2116';
                       const info = lineLayouts[ln.l] || { fontSize: 19, mode: isIntroSpecialPage ? 'center' : 'justify' };
                       const isCentered = info.mode === 'center';
 
@@ -698,10 +734,9 @@ export default function TrackerMushafView() {
                               fontFamily: MUSHAF_FONT_FAMILY,
                               fontSize: `${info.fontSize}px`,
                               fontFeatureSettings: '"liga" 1, "calt" 1',
-                              opacity: isActiveLine ? 1 : pageOpacity,
-                              color: isActiveLine ? '#0D0905' : '#2B2116',
-                              transition:
-                                'opacity 380ms cubic-bezier(0.22, 1, 0.36, 1), color 380ms ease',
+                              opacity: lineOpacity,
+                              color: lineColor,
+                              transition: 'opacity 320ms ease, color 320ms ease',
                             }}
                           >
                             {ln.items.map((it, idx) => {
