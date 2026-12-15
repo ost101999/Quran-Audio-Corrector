@@ -28,7 +28,10 @@ declare global {
       trackerSetAuto?: () => Promise<any>;
       trackerDismissMistake?: (mistakeId: string) => Promise<boolean>;
       trackerOpenReplay?: () => Promise<{ ok: boolean }>;
-      trackerOpenInXodo?: (page?: number) => Promise<{ ok: boolean; page?: number; error?: string }>;
+      trackerOpenInXodo?: (page?: number, opts?: { keepFocus?: boolean }) => Promise<{ ok: boolean; page?: number; error?: string }>;
+      trackerSetClickThrough?: (enabled: boolean) => Promise<{ ok: boolean; clickThrough?: boolean }>;
+      trackerTempMouseCapture?: (allowInteraction: boolean) => void;
+      onTrackerClickThroughChanged?: (cb: (enabled: boolean) => void) => () => void;
       trackerSetSize?: (bounds: { width: number; anchorRight?: boolean }) => Promise<{ ok: boolean; width?: number; height?: number }>;
       sendTrackerFallbackAudio?: (pcmBytes: Uint8Array) => void;
       onTrackerState?: (cb: (state: any) => void) => () => void;

@@ -40,7 +40,14 @@ contextBridge.exposeInMainWorld('correctorAPI', {
     trackerSetAuto: () => ipcRenderer.invoke('tracker:set-auto'),
     trackerDismissMistake: (mistakeId) => ipcRenderer.invoke('tracker:dismiss-mistake', mistakeId),
     trackerOpenReplay: () => ipcRenderer.invoke('tracker:open-replay'),
-    trackerOpenInXodo: (page) => ipcRenderer.invoke('tracker:open-in-xodo', page),
+    trackerOpenInXodo: (page, opts) => ipcRenderer.invoke('tracker:open-in-xodo', page, opts),
+    trackerSetClickThrough: (enabled) => ipcRenderer.invoke('tracker:set-click-through', enabled),
+    trackerTempMouseCapture: (allow) => ipcRenderer.send('tracker:temp-mouse-capture', Boolean(allow)),
+    onTrackerClickThroughChanged: (cb) => {
+        const handler = (_event, enabled) => cb(Boolean(enabled));
+        ipcRenderer.on('tracker:click-through-changed', handler);
+        return () => ipcRenderer.removeListener('tracker:click-through-changed', handler);
+    },
     trackerSetSize: (bounds) => ipcRenderer.invoke('tracker:set-size', bounds),
     sendTrackerFallbackAudio: (pcmBytes) => ipcRenderer.send('tracker:fallback-audio', pcmBytes),
     onTrackerState: (cb) => {

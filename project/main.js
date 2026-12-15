@@ -37,6 +37,7 @@ const {
 
 let mainWindow = null;
 let trackerWindow = null;
+let trackerClickThrough = true;
 let tray = null;
 let devModeController = null;
 const loadLiveCore = (relPath) => devModeController ? devModeController.requireModule(relPath) : require(relPath);
@@ -574,6 +575,17 @@ function buildHudMenu() {
         visible
             ? { label: 'إخفاء بجانب الساعة', click: () => hideHudWindow() }
             : { label: 'إظهار المصحح الصوتي', click: () => showHudWindow() },
+        ...(trackerWindow && !trackerWindow.isDestroyed() && trackerWindow.isVisible() && trackerClickThrough
+            ? [{
+                label: 'إلغاء وضع الرؤية فقط (تفعيل النقر على المتتبع)',
+                click: () => {
+                    trackerClickThrough = false;
+                    applyTrackerClickThrough(false, true);
+                    trackerWindow?.focus?.();
+                    updateTrayMenu();
+                },
+            }]
+            : []),
         ...devItems,
         { type: 'separator' },
         {
@@ -655,6 +667,18 @@ function createMacAppMenu() {
     Menu.setApplicationMenu(menu);
 }
 
+function applyTrackerClickThrough(enabled, notifyRenderer = false) {
+    if (!trackerWindow || trackerWindow.isDestroyed()) return;
+    if (enabled) {
+        trackerWindow.setIgnoreMouseEvents(true, { forward: true });
+    } else {
+        trackerWindow.setIgnoreMouseEvents(false);
+    }
+    if (notifyRenderer && !trackerWindow.webContents.isDestroyed()) {
+        trackerWindow.webContents.send('tracker:click-through-changed', Boolean(enabled));
+    }
+}
+
 function ensureTrackerWindow() {
     if (trackerWindow && !trackerWindow.isDestroyed()) return trackerWindow;
 
@@ -731,6 +755,9 @@ function ensureTrackerWindow() {
     } else {
         trackerWindow.loadFile(path.join(__dirname, 'dist', 'index.html'));
     }
+    trackerWindow.on('show', () => updateTrayMenu());
+    trackerWindow.on('hide', () => updateTrayMenu());
+    applyTrackerClickThrough(trackerClickThrough, false);
     return trackerWindow;
 }
 
@@ -1275,9 +1302,22 @@ ipcMain.handle('tracker:open-replay', () => {
     return { ok: true };
 });
 
-ipcMain.handle('tracker:open-in-xodo', async (_event, pageNum) => {
+ipcMain.handle('tracker:set-click-through', (_event, enabled) => {
+    trackerClickThrough = Boolean(enabled);
+    applyTrackerClickThrough(trackerClickThrough, false);
+    updateTrayMenu();
+    return { ok: true, clickThrough: trackerClickThrough };
+});
+
+ipcMain.on('tracker:temp-mouse-capture', (_event, allowInteraction) => {
+    if (!trackerClickThrough) return;
+    applyTrackerClickThrough(!allowInteraction, false);
+});
+
+ipcMain.handle('tracker:open-in-xodo', async (_event, pageNum, opts = {}) => {
     const snapPage = trackerController?.getSnapshotState?.()?.position?.page;
     const targetPage = Math.max(1, Math.min(604, Math.trunc(Number(pageNum) || Number(snapPage) || 1)));
+    const keepFocus = Boolean(opts?.keepFocus);
 
     if (process.platform !== 'win32') {
         if (lastActiveStudent?.sourcePdfPath && fs.existsSync(lastActiveStudent.sourcePdfPath)) {
@@ -1302,6 +1342,7 @@ ipcMain.handle('tracker:open-in-xodo', async (_event, pageNum) => {
             "  [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd);",
             "  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);",
             "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);",
+            "  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();",
             "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);",
             "  [DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);",
             "  [DllImport(\"user32.dll\")] public static extern bool GetCursorPos(out POINT lpPoint);",
@@ -1335,6 +1376,7 @@ ipcMain.handle('tracker:open-in-xodo', async (_event, pageNum) => {
             "'@",
             "$hwnd = [XodoJumpWin]::FindXodo()",
             "if ($hwnd -eq [IntPtr]::Zero) { Write-Output 'NO_XODO'; exit 0 }",
+            (keepFocus ? "$prevHwnd = [XodoJumpWin]::GetForegroundWindow()" : "$prevHwnd = [IntPtr]::Zero"),
             "if ([XodoJumpWin]::IsIconic($hwnd)) { [XodoJumpWin]::ShowWindow($hwnd, 9) | Out-Null }",
             "[XodoJumpWin]::SetForegroundWindow($hwnd) | Out-Null",
             "Start-Sleep -Milliseconds 160",
@@ -1380,6 +1422,7 @@ ipcMain.handle('tracker:open-in-xodo', async (_event, pageNum) => {
             "[System.Windows.Forms.SendKeys]::SendWait(\"$pdfPage\")",
             "Start-Sleep -Milliseconds 80",
             "[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')",
+            (keepFocus ? "Start-Sleep -Milliseconds 90\nif ($prevHwnd -ne [IntPtr]::Zero -and $prevHwnd -ne $hwnd) { [XodoJumpWin]::SetForegroundWindow($prevHwnd) | Out-Null }" : ""),
             "Write-Output \"JUMPED:$pdfPage\"",
         ].join('\n');
 

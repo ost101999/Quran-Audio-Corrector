@@ -5,8 +5,10 @@ import {
   ChevronRight,
   Compass,
   ExternalLink,
+  Eye,
   GripVertical,
   Loader2,
+  MousePointerClick,
   X,
 } from 'lucide-react';
 
@@ -84,6 +86,12 @@ interface LineLayoutInfo {
   mode: 'justify' | 'center';
 }
 
+interface NextPagePreview {
+  page: number;
+  wordsText: string;
+  surahName?: string | null;
+}
+
 const JUZ_START_PAGES = [
   1, 22, 42, 62, 82, 102, 121, 142, 162, 182,
   201, 222, 242, 262, 282, 302, 322, 342, 362, 382,
@@ -101,7 +109,7 @@ const JUZ_NAMES = [
 
 const PEEK_DURATION_MS = 8000;
 const MUSHAF_FONT_FAMILY = '"KFGQPC Uthmanic Script HAFS", "UthmanicHafs1 Ver18", "Traditional Arabic", serif';
-const DIGITS_FONT_FAMILY = '"Traditional Arabic", "Amiri", "Segoe UI", serif';
+const DIGITS_FONT_FAMILY = '"Segoe UI Variable", "Segoe UI", "Tahoma", sans-serif';
 
 function getJuzNameForPage(pageNum: number): string {
   let idx = 0;
@@ -148,10 +156,16 @@ export default function TrackerMushafView() {
   const [pageInput, setPageInput] = useState<string>('1');
   const [isPeeking, setIsPeeking] = useState<boolean>(false);
   const [pageOpacity, setPageOpacity] = useState<number>(0.6);
+  const [interactiveOverride, setInteractiveOverride] = useState<boolean>(false);
+  const [explicitClickThrough, setExplicitClickThrough] = useState<boolean>(false);
+  const [autoMirrorXodo, setAutoMirrorXodo] = useState<boolean>(false);
+  const [ctrlHeld, setCtrlHeld] = useState<boolean>(false);
   const [opacityToast, setOpacityToast] = useState<string | null>(null);
   const [boxWidth, setBoxWidth] = useState<number>(380);
+  const [boxHeight, setBoxHeight] = useState<number>(540);
   const [fontLoadedTick, setFontLoadedTick] = useState<number>(0);
   const [lineLayouts, setLineLayouts] = useState<Record<number, LineLayoutInfo>>({});
+  const [nextPagePreview, setNextPagePreview] = useState<NextPagePreview | null>(null);
   const [bandRect, setBandRect] = useState<{ top: number; height: number; visible: boolean }>({
     top: 0,
     height: 28,
@@ -168,6 +182,25 @@ export default function TrackerMushafView() {
   const manualPeekUntilRef = useRef<number>(0);
   const peekTimerRef = useRef<number | null>(null);
   const opacityToastTimerRef = useRef<number | null>(null);
+  const clickThroughDelayTimerRef = useRef<number | null>(null);
+  const numpadTriggeredRef = useRef<boolean>(false);
+  const holdXodoTimerRef = useRef<number | null>(null);
+  const holdStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextWordClickRef = useRef<boolean>(false);
+  const lastAutoMirroredPageRef = useRef<number>(0);
+
+  const isClickThrough = !interactiveOverride && (pageOpacity < 0.99 || explicitClickThrough);
+
+  const showToast = useCallback((msg: string, durationMs = 1050) => {
+    setOpacityToast(msg);
+    if (opacityToastTimerRef.current !== null) {
+      window.clearTimeout(opacityToastTimerRef.current);
+    }
+    opacityToastTimerRef.current = window.setTimeout(() => {
+      opacityToastTimerRef.current = null;
+      setOpacityToast(null);
+    }, durationMs);
+  }, []);
 
   const loadPage = useCallback(async (pageNum: number) => {
     const api = window.correctorAPI;
@@ -183,6 +216,7 @@ export default function TrackerMushafView() {
       setPageAyahs(res?.ayahs || []);
       setMushafLines(Array.isArray(res?.mushafLines) ? res.mushafLines : []);
       setSurahStarts(Array.isArray(res?.surahStarts) ? res.surahStarts : []);
+      setNextPagePreview(res?.nextPagePreview || null);
     } catch { /* ignore */ }
   }, []);
 
@@ -254,6 +288,17 @@ export default function TrackerMushafView() {
       }
     });
 
+    const unsubClickThrough = api.onTrackerClickThroughChanged?.((enabled) => {
+      if (!alive) return;
+      if (!enabled) {
+        setInteractiveOverride(true);
+        setExplicitClickThrough(false);
+        showToast('وضع التحكم الكامل', 1000);
+      } else {
+        setInteractiveOverride(false);
+      }
+    });
+
     return () => {
       alive = false;
       if (peekTimerRef.current !== null) {
@@ -264,13 +309,41 @@ export default function TrackerMushafView() {
         window.clearTimeout(opacityToastTimerRef.current);
         opacityToastTimerRef.current = null;
       }
+      if (clickThroughDelayTimerRef.current !== null) {
+        window.clearTimeout(clickThroughDelayTimerRef.current);
+        clickThroughDelayTimerRef.current = null;
+      }
+      if (holdXodoTimerRef.current !== null) {
+        window.clearTimeout(holdXodoTimerRef.current);
+        holdXodoTimerRef.current = null;
+      }
       if (unsubState) unsubState();
+      if (unsubClickThrough) unsubClickThrough();
     };
-  }, [loadPage]);
+  }, [loadPage, showToast]);
 
-  // Numpad 0..9 transparency control when this window has focus
+  // Sync Electron click-through state whenever isClickThrough changes
+  useEffect(() => {
+    if (clickThroughDelayTimerRef.current !== null) {
+      window.clearTimeout(clickThroughDelayTimerRef.current);
+      clickThroughDelayTimerRef.current = null;
+    }
+    if (isClickThrough && numpadTriggeredRef.current) {
+      numpadTriggeredRef.current = false;
+      clickThroughDelayTimerRef.current = window.setTimeout(() => {
+        clickThroughDelayTimerRef.current = null;
+        void window.correctorAPI?.trackerSetClickThrough?.(true);
+      }, 750);
+    } else {
+      numpadTriggeredRef.current = false;
+      void window.correctorAPI?.trackerSetClickThrough?.(isClickThrough);
+    }
+  }, [isClickThrough]);
+
+  // Numpad 0..9 transparency control + Ctrl state tracking for Ctrl+Hold Xodo mirror
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Control') setCtrlHeld(true);
       const el = document.activeElement as HTMLElement | null;
       const tag = el?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) {
@@ -281,42 +354,75 @@ export default function TrackerMushafView() {
       const digit = Number(m[1]);
       const nextOpacity = digit === 0 ? 1.0 : digit / 10;
       e.preventDefault();
+      numpadTriggeredRef.current = true;
       setPageOpacity(nextOpacity);
-      setOpacityToast(`${toHindiDigits(Math.round(nextOpacity * 100))}٪`);
-      if (opacityToastTimerRef.current !== null) {
-        window.clearTimeout(opacityToastTimerRef.current);
+      setInteractiveOverride(false);
+      setExplicitClickThrough(false);
+      const pct = Math.round(nextOpacity * 100);
+      showToast(nextOpacity < 0.99 ? `${pct}% • وضع الرؤية فقط` : '100% • تحكم كامل', 1100);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Control') {
+        setCtrlHeld(false);
+        if (holdXodoTimerRef.current !== null) {
+          window.clearTimeout(holdXodoTimerRef.current);
+          holdXodoTimerRef.current = null;
+        }
       }
-      opacityToastTimerRef.current = window.setTimeout(() => {
-        opacityToastTimerRef.current = null;
-        setOpacityToast(null);
-      }, 950);
+    };
+
+    const onBlur = () => {
+      setCtrlHeld(false);
+      if (holdXodoTimerRef.current !== null) {
+        window.clearTimeout(holdXodoTimerRef.current);
+        holdXodoTimerRef.current = null;
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [showToast]);
 
-  // Track inner lines container width cleanly for exact per-line font fitting
+  // Track inner lines container width AND height cleanly so all 15 lines always fit without clipping Line 1
   useEffect(() => {
     const el = linesContainerRef.current;
     if (!el) return;
-    const updateWidth = () => {
+    const updateSize = () => {
       const w = el.clientWidth;
+      const h = el.clientHeight;
       if (w > 40) setBoxWidth(w);
+      if (h > 60) setBoxHeight(h);
     };
-    updateWidth();
-    const ro = new ResizeObserver(updateWidth);
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
   }, [mushafLines.length]);
 
-  // Compute tight natural line sizing so full Mushaf lines never have ugly word gaps or wrap
+  // Compute tight natural line sizing constrained by BOTH width and vertical height
   useLayoutEffect(() => {
     const host = measureHostRef.current;
     if (!host || mushafLines.length === 0 || boxWidth < 80) return;
 
+    let bannerOverheadPx = 0;
+    surahStartByLine.forEach((list) => {
+      for (const sId of list) {
+        bannerOverheadPx += (sId !== 1 && sId !== 9) ? 58 : 30;
+      }
+    });
+
     const availW = Math.max(200, boxWidth - 14);
-    const baseFontPx = Math.round(Math.max(16, Math.min(48, availW * 0.058)));
+    const availH = Math.max(240, boxHeight - 20 - bannerOverheadPx);
+    const maxSlotH = availH / Math.max(1, mushafLines.length);
+    const maxFontByHeight = Math.max(13, Math.floor(maxSlotH / 1.54));
+    const baseFontPx = Math.round(Math.max(14, Math.min(48, availW * 0.058, maxFontByHeight)));
     const nextMap: Record<number, LineLayoutInfo> = {};
 
     host.style.fontFamily = MUSHAF_FONT_FAMILY;
@@ -331,7 +437,7 @@ export default function TrackerMushafView() {
       const natW = host.getBoundingClientRect().width;
 
       if (displayedPage <= 2 || ln.items.length <= 3) {
-        const fit = natW > availW ? Math.max(13, baseFontPx * (availW / natW) * 0.98) : baseFontPx;
+        const fit = natW > availW ? Math.max(12, baseFontPx * (availW / natW) * 0.98) : baseFontPx;
         nextMap[ln.l] = { fontSize: Math.floor(fit), mode: 'center' };
       } else if (natW > availW) {
         const shrunk = Math.max(12, baseFontPx * (availW / natW) * 0.985);
@@ -339,7 +445,7 @@ export default function TrackerMushafView() {
       } else if (natW >= availW * 0.72) {
         nextMap[ln.l] = { fontSize: baseFontPx, mode: 'justify' };
       } else if (natW >= availW * 0.56) {
-        const bumped = Math.min(baseFontPx * 1.13, baseFontPx * ((availW * 0.92) / Math.max(1, natW)));
+        const bumped = Math.min(maxFontByHeight, baseFontPx * 1.13, baseFontPx * ((availW * 0.92) / Math.max(1, natW)));
         nextMap[ln.l] = {
           fontSize: Math.round(bumped),
           mode: natW * (bumped / baseFontPx) >= availW * 0.74 ? 'justify' : 'center',
@@ -351,7 +457,7 @@ export default function TrackerMushafView() {
 
     host.textContent = '';
     setLineLayouts(nextMap);
-  }, [mushafLines, boxWidth, displayedPage, fontLoadedTick]);
+  }, [mushafLines, boxWidth, boxHeight, displayedPage, fontLoadedTick, surahStarts]);
 
   const surahNamesMap = useMemo(() => {
     const m = new Map<number, string>();
@@ -437,7 +543,18 @@ export default function TrackerMushafView() {
     [activeLineNumber, mushafLines]
   );
 
-  // Smoothly update floating 3-line feathered spotlight centered on activeLineNumber
+  const isNearPageEnd = activeLineIdx >= 0 && mushafLines.length > 0 && activeLineIdx >= mushafLines.length - 3;
+  const dragRegionClass = !isClickThrough && !ctrlHeld ? 'hud-drag' : 'hud-no-drag';
+
+  // Optional auto-mirror Xodo whenever tracked page changes cleanly
+  useEffect(() => {
+    if (!autoMirrorXodo || !isLocked || isPeeking || !pos?.page) return;
+    if (pos.page === lastAutoMirroredPageRef.current) return;
+    lastAutoMirroredPageRef.current = pos.page;
+    void window.correctorAPI?.trackerOpenInXodo?.(pos.page, { keepFocus: true });
+  }, [autoMirrorXodo, isLocked, isPeeking, pos?.page]);
+
+  // Smoothly update floating 3-line 4-sided feathered spotlight centered on activeLineNumber
   useLayoutEffect(() => {
     if (activeLineNumber === null) {
       setBandRect(prev => (prev.visible ? { ...prev, visible: false } : prev));
@@ -453,8 +570,8 @@ export default function TrackerMushafView() {
       }
       const lineH = Math.max(24, rowEl.offsetHeight);
       setBandRect({
-        top: rowEl.offsetTop - Math.round(lineH * 1.15),
-        height: Math.round(lineH * 3.3),
+        top: rowEl.offsetTop - Math.round(lineH * 1.18),
+        height: Math.round(lineH * 3.35),
         visible: true,
       });
       rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
@@ -463,7 +580,7 @@ export default function TrackerMushafView() {
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [activeLineNumber, lineLayouts, boxWidth, mushafLines, displayedPage, fontLoadedTick]);
+  }, [activeLineNumber, lineLayouts, boxWidth, boxHeight, mushafLines, displayedPage, fontLoadedTick]);
 
   const startCornerResize = useCallback((corner: 'bottom-left' | 'bottom-right', ev: React.PointerEvent<HTMLDivElement>) => {
     ev.preventDefault();
@@ -537,8 +654,53 @@ export default function TrackerMushafView() {
     }
   };
 
+  const cancelCtrlHoldXodo = () => {
+    if (holdXodoTimerRef.current !== null) {
+      window.clearTimeout(holdXodoTimerRef.current);
+      holdXodoTimerRef.current = null;
+    }
+    holdStartPosRef.current = null;
+  };
+
+  const handleRootPointerDownCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
+    if (isClickThrough || !ev.ctrlKey || ev.button !== 0) {
+      cancelCtrlHoldXodo();
+      return;
+    }
+    cancelCtrlHoldXodo();
+    holdStartPosRef.current = { x: ev.clientX, y: ev.clientY };
+    const targetPage = pos?.page || displayedPage;
+    holdXodoTimerRef.current = window.setTimeout(() => {
+      holdXodoTimerRef.current = null;
+      holdStartPosRef.current = null;
+      suppressNextWordClickRef.current = true;
+      window.setTimeout(() => { suppressNextWordClickRef.current = false; }, 450);
+      void window.correctorAPI?.trackerOpenInXodo?.(targetPage);
+      showToast('تم فتح الصفحة في Xodo', 1100);
+    }, 500);
+  };
+
+  const handleRootPointerMoveCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
+    if (!holdXodoTimerRef.current || !holdStartPosRef.current) return;
+    if (!ev.ctrlKey) {
+      cancelCtrlHoldXodo();
+      return;
+    }
+    const dx = ev.clientX - holdStartPosRef.current.x;
+    const dy = ev.clientY - holdStartPosRef.current.y;
+    if (dx * dx + dy * dy > 144) {
+      cancelCtrlHoldXodo();
+    }
+  };
+
   return (
-    <div className="hud-drag w-full h-full p-1">
+    <div
+      onPointerDownCapture={handleRootPointerDownCapture}
+      onPointerMoveCapture={handleRootPointerMoveCapture}
+      onPointerUpCapture={cancelCtrlHoldXodo}
+      onPointerCancelCapture={cancelCtrlHoldXodo}
+      className={`${dragRegionClass} w-full h-full p-1`}
+    >
       <div className="relative w-full h-full rounded-2xl text-[#1B150E] flex flex-col overflow-hidden">
         {/* Layer 1: Background Parchment & Frame (controlled cleanly by pageOpacity) */}
         <div
@@ -575,7 +737,9 @@ export default function TrackerMushafView() {
           <div
             dir="rtl"
             style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
-            className="hud-drag hover:!opacity-100 shrink-0 px-2.5 py-1.5 bg-[#EFE2C1]/92 border-b border-[#B89452]/45 flex items-center justify-between gap-1.5 cursor-grab"
+            className={`${dragRegionClass} hover:!opacity-100 shrink-0 px-2.5 py-1.5 bg-[#EFE2C1]/92 border-b border-[#B89452]/45 flex items-center justify-between gap-1.5 ${
+              isClickThrough ? 'cursor-default' : 'cursor-grab'
+            }`}
           >
             <div className="flex items-center gap-1.5 min-w-0">
               <GripVertical size={14} className="text-[#8A6520]/70 shrink-0" />
@@ -654,7 +818,7 @@ export default function TrackerMushafView() {
                   const sId = Number(e.target.value);
                   void window.correctorAPI?.trackerSetSurah?.(sId);
                 }}
-                className="max-w-[120px] bg-[#FDF9EE] hover:bg-white text-[11px] font-bold text-[#3B2A10] rounded-lg py-1 px-2 truncate cursor-pointer focus:outline-none border border-[#B89452]/55"
+                className="min-w-[60px] max-w-[115px] shrink bg-[#FDF9EE] hover:bg-white text-[11px] font-bold text-[#3B2A10] rounded-lg py-1 px-2 truncate cursor-pointer focus:outline-none border border-[#B89452]/55"
               >
                 {surahs.map(s => (
                   <option key={s.id} value={s.id} className="bg-[#FBF5E6] text-[#1B150E]">
@@ -693,11 +857,60 @@ export default function TrackerMushafView() {
               <button
                 type="button"
                 onClick={() => void window.correctorAPI?.trackerOpenInXodo?.(pos?.page || displayedPage)}
-                title="فتح الصفحة الحالية في Xodo"
-                className="p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white border border-[#B89452]/45 text-[#7C5613] transition-colors shrink-0"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  const nextMirror = !autoMirrorXodo;
+                  setAutoMirrorXodo(nextMirror);
+                  lastAutoMirroredPageRef.current = nextMirror ? (pos?.page || displayedPage) : 0;
+                  showToast(nextMirror ? 'مزامنة Xodo التلقائية: مفعّلة' : 'مزامنة Xodo التلقائية: متوقفة', 1250);
+                }}
+                title="فتح في Xodo (أو Ctrl+ضغطة نصف ثانية) | كليك يمين: مزامنة تلقائية"
+                className={`relative p-1.5 rounded-lg border transition-colors shrink-0 ${
+                  autoMirrorXodo
+                    ? 'bg-emerald-700/15 hover:bg-emerald-700/25 border-emerald-700/45 text-emerald-900'
+                    : 'bg-[#FDF9EE]/80 hover:bg-white border-[#B89452]/45 text-[#7C5613]'
+                }`}
               >
                 <ExternalLink size={13} />
+                {autoMirrorXodo && (
+                  <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-600 border border-white" />
+                )}
               </button>
+
+              {isClickThrough ? (
+                <button
+                  type="button"
+                  onPointerEnter={() => window.correctorAPI?.trackerTempMouseCapture?.(true)}
+                  onPointerLeave={() => {
+                    if (isClickThrough) window.correctorAPI?.trackerTempMouseCapture?.(false);
+                  }}
+                  onClick={() => {
+                    void window.correctorAPI?.trackerSetClickThrough?.(false);
+                    setInteractiveOverride(true);
+                    setExplicitClickThrough(false);
+                    showToast('وضع التحكم الكامل', 1000);
+                  }}
+                  title="وضع الرؤية فقط مفعّل — اضغط للعودة للتحكم الطبيعي"
+                  className="hud-no-drag flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600/90 hover:bg-amber-700 text-white text-[10px] font-bold border border-amber-700 shadow-sm transition-colors shrink-0 cursor-pointer"
+                >
+                  <MousePointerClick size={12} />
+                  <span>طبيعي</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void window.correctorAPI?.trackerSetClickThrough?.(true);
+                    setInteractiveOverride(false);
+                    setExplicitClickThrough(pageOpacity >= 0.99);
+                    showToast('وضع الرؤية فقط', 1000);
+                  }}
+                  title="وضع الرؤية فقط (الضغط يمر للبرنامج أسفله)"
+                  className="p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white border border-[#B89452]/45 text-[#5C4520] transition-colors shrink-0"
+                >
+                  <Eye size={13} />
+                </button>
+              )}
 
               <button
                 type="button"
@@ -711,7 +924,7 @@ export default function TrackerMushafView() {
           </div>
 
           {/* Authentic 15-Line Madinah Mushaf Page Body (frame areas draggable, words area no-drag) */}
-          <div dir="rtl" className="hud-drag flex-1 min-h-0 px-2.5 py-2 flex flex-col">
+          <div dir="rtl" className={`${dragRegionClass} flex-1 min-h-0 px-2.5 py-2 flex flex-col`}>
             <div className="relative flex-1 min-h-0 rounded-xl p-1 flex flex-col">
               {/* Double Decorative Mushaf Frame (inherits pageOpacity cleanly) */}
               <div
@@ -726,7 +939,7 @@ export default function TrackerMushafView() {
                 {/* Top Mushaf Running Header */}
                 <div
                   style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
-                  className="hud-drag cursor-grab shrink-0 flex items-center justify-between text-[13px] font-bold text-[#7A591D] border-b border-[#D1B47A]/55 pb-1 mb-1"
+                  className={`${dragRegionClass} ${isClickThrough ? 'cursor-default' : 'cursor-grab'} shrink-0 flex items-center justify-between text-[13px] font-bold text-[#7A591D] border-b border-[#D1B47A]/55 pb-1 mb-0.5`}
                 >
                   <span style={{ fontFamily: MUSHAF_FONT_FAMILY }}>سُورَةُ {headerSurahName}</span>
                   <span style={{ fontFamily: MUSHAF_FONT_FAMILY }}>الجُزْءُ {headerJuzName}</span>
@@ -735,11 +948,11 @@ export default function TrackerMushafView() {
                 {mushafLines.length > 0 ? (
                   <div
                     ref={linesContainerRef}
-                    className={`hud-no-drag relative flex-1 min-h-0 flex flex-col overflow-y-auto overflow-x-hidden hud-scroll ${
+                    className={`hud-no-drag relative flex-1 min-h-0 flex flex-col overflow-y-auto overflow-x-hidden hud-scroll pt-2 pb-1.5 ${
                       isIntroSpecialPage ? 'justify-center gap-1.5 py-2' : 'justify-between'
                     }`}
                   >
-                    {/* Smooth 3-Line Feathered Spotlight (active line + 1 above + 1 below, borderless & seamless) */}
+                    {/* Smooth 3-Line 4-Sided Feathered Spotlight (top/bottom + left/right Gaussian fade) */}
                     <div
                       aria-hidden
                       onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
@@ -750,9 +963,13 @@ export default function TrackerMushafView() {
                         border: 'none',
                         boxShadow: 'none',
                         borderRadius: 0,
+                        maskImage:
+                          'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.42) 4%, rgba(0,0,0,0.88) 10%, rgba(0,0,0,1) 15%, rgba(0,0,0,1) 85%, rgba(0,0,0,0.88) 90%, rgba(0,0,0,0.42) 96%, rgba(0,0,0,0) 100%)',
+                        WebkitMaskImage:
+                          'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.42) 4%, rgba(0,0,0,0.88) 10%, rgba(0,0,0,1) 15%, rgba(0,0,0,1) 85%, rgba(0,0,0,0.88) 90%, rgba(0,0,0,0.42) 96%, rgba(0,0,0,0) 100%)',
                         background: isOffTrack
-                          ? 'linear-gradient(180deg, rgba(254,226,226,0) 0%, rgba(254,226,226,0.38) 18%, rgba(254,215,215,0.78) 35%, rgba(254,205,205,0.98) 50%, rgba(254,215,215,0.78) 65%, rgba(254,226,226,0.38) 82%, rgba(254,226,226,0) 100%)'
-                          : 'linear-gradient(180deg, rgba(240,252,244,0) 0%, rgba(240,252,244,0.38) 18%, rgba(236,253,245,0.78) 35%, rgba(232,251,241,0.98) 50%, rgba(236,253,245,0.78) 65%, rgba(240,252,244,0.38) 82%, rgba(240,252,244,0) 100%)',
+                          ? 'linear-gradient(180deg, rgba(254,205,211,0) 0%, rgba(254,215,219,0.12) 10%, rgba(254,215,219,0.34) 22%, rgba(254,205,211,0.70) 35%, rgba(253,164,175,0.95) 50%, rgba(254,205,211,0.70) 65%, rgba(254,215,219,0.34) 78%, rgba(254,215,219,0.12) 90%, rgba(254,205,211,0) 100%)'
+                          : 'linear-gradient(180deg, rgba(220,252,235,0) 0%, rgba(220,252,235,0.12) 10%, rgba(224,252,237,0.34) 22%, rgba(212,249,230,0.68) 35%, rgba(167,243,208,0.95) 50%, rgba(212,249,230,0.68) 65%, rgba(224,252,237,0.34) 78%, rgba(220,252,235,0.12) 90%, rgba(220,252,235,0) 100%)',
                         transition:
                           'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), height 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease',
                       }}
@@ -767,11 +984,11 @@ export default function TrackerMushafView() {
                         dist === 0
                           ? 1
                           : dist === 1
-                            ? Math.max(pageOpacity, 0.84)
+                            ? Math.min(0.75, Math.max(pageOpacity + 0.3, 0.65))
                             : dist === 2
                               ? Math.min(1, pageOpacity + 0.08)
                               : pageOpacity;
-                      const lineColor = dist === 0 ? '#0B0805' : dist === 1 ? '#1B140C' : '#2B2116';
+                      const lineColor = dist === 0 ? '#051B11' : dist === 1 ? '#2A2117' : '#2B2116';
                       const info = lineLayouts[ln.l] || { fontSize: 19, mode: isIntroSpecialPage ? 'center' : 'justify' };
                       const isCentered = info.mode === 'center';
 
@@ -813,7 +1030,7 @@ export default function TrackerMushafView() {
                             }}
                             onClick={isActiveLine && canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
                             title={isActiveLine && canAcceptOffTrackJump ? 'انقر للانتقال للمكان الجديد' : undefined}
-                            className={`mushaf-line-crisp relative z-10 w-full px-1.5 flex items-baseline flex-nowrap whitespace-nowrap leading-[1.42] ${
+                            className={`mushaf-line-crisp relative z-10 w-full px-1.5 flex items-baseline flex-nowrap whitespace-nowrap leading-[1.48] ${
                               isCentered ? 'justify-center gap-[0.34em]' : 'justify-between gap-[0.08em]'
                             } ${isActiveLine && canAcceptOffTrackJump ? 'cursor-pointer' : ''}`}
                             style={{
@@ -822,6 +1039,10 @@ export default function TrackerMushafView() {
                               fontFeatureSettings: '"liga" 1, "calt" 1',
                               opacity: lineOpacity,
                               color: lineColor,
+                              textShadow:
+                                dist === 0 && pageOpacity < 0.75
+                                  ? '0 0 8px rgba(236, 253, 245, 0.92)'
+                                  : undefined,
                               transition: 'opacity 320ms ease, color 320ms ease',
                             }}
                           >
@@ -851,6 +1072,10 @@ export default function TrackerMushafView() {
                                 <span
                                   key={`w_${ln.l}_${flatIdx}_${idx}`}
                                   onClick={(ev) => {
+                                    if (suppressNextWordClickRef.current) {
+                                      ev.stopPropagation();
+                                      return;
+                                    }
                                     if (isActiveLine && canAcceptOffTrackJump) {
                                       ev.stopPropagation();
                                       acceptOffTrackJump();
@@ -891,12 +1116,29 @@ export default function TrackerMushafView() {
             </div>
           </div>
 
-          {/* Bottom Classic Editable Page Number Footer (bar draggable, controls no-drag) */}
+          {/* Bottom Classic Editable Page Number Footer + Next Page Catchword Preview (no effect on margins) */}
           <div
             dir="rtl"
             style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
-            className="hud-drag hover:!opacity-100 shrink-0 h-10 px-3 bg-[#EFE2C1]/92 border-t border-[#B89452]/45 flex items-center justify-center gap-3 cursor-grab"
+            className={`${dragRegionClass} ${
+              isClickThrough ? 'cursor-default' : 'cursor-grab'
+            } relative hover:!opacity-100 shrink-0 h-10 px-3 bg-[#EFE2C1]/92 border-t border-[#B89452]/45 flex items-center justify-center gap-3`}
           >
+            {displayedPage < 604 && nextPagePreview && (
+              <div
+                style={{
+                  fontFamily: MUSHAF_FONT_FAMILY,
+                  opacity: isNearPageEnd ? 0.95 : 0.45,
+                  transition: 'opacity 300ms ease',
+                }}
+                title={`أول الصفحة ${nextPagePreview.page}${nextPagePreview.surahName ? ` — سورة ${nextPagePreview.surahName}` : ''}`}
+                className="pointer-events-none absolute right-7 top-1/2 -translate-y-1/2 max-w-[115px] truncate text-[13px] text-[#52390D] select-none flex items-center gap-1"
+              >
+                <span>{formatUthmaniForKfgqpc(nextPagePreview.wordsText)}</span>
+                <span className="text-[#8A6520]/80 text-[10px]">←</span>
+              </div>
+            )}
+
             <button
               type="button"
               disabled={displayedPage <= 1}
@@ -919,7 +1161,7 @@ export default function TrackerMushafView() {
                 ref={pageInputRef}
                 type="text"
                 inputMode="numeric"
-                value={editingPage ? pageInput : toHindiDigits(displayedPage)}
+                value={editingPage ? pageInput : String(displayedPage)}
                 onFocus={(e) => {
                   setEditingPage(true);
                   setPageInput(String(displayedPage));
@@ -931,7 +1173,7 @@ export default function TrackerMushafView() {
                 title="انقر لتغيير رقم الصفحة"
                 dir="ltr"
                 style={{ fontFamily: DIGITS_FONT_FAMILY }}
-                className="w-16 text-center bg-transparent border-none text-[22px] leading-none font-bold text-[#3B2609] tabular-nums focus:outline-none cursor-pointer selection:bg-[#B89452]/30"
+                className="w-16 text-center bg-transparent border-none text-[19px] leading-none font-bold tracking-wide text-[#3B2609] tabular-nums focus:outline-none cursor-pointer selection:bg-[#B89452]/30"
               />
             </form>
 

@@ -511,12 +511,39 @@ function createTrackerController({
             }))
             : [];
 
+        let nextPagePreview = null;
+        if (p < 604) {
+            const nextPageObj = quranPageLines?.pages?.[p] || null;
+            const firstLn = nextPageObj?.lines?.[0] || null;
+            const wordItems = (firstLn?.items || []).filter(it => it.e === undefined && !it.m && it.t);
+            const picked = [];
+            for (const it of wordItems) {
+                picked.push(it.t);
+                if (picked.length >= 2 && picked.join(' ').length >= 8) break;
+                if (picked.length >= 3) break;
+            }
+            if (picked.length === 0 && quranData.pages[p]?.ayahs?.[0]?.t) {
+                const toks = String(quranData.pages[p].ayahs[0].t).trim().split(/\s+/).filter(Boolean);
+                picked.push(...toks.slice(0, 2));
+            }
+            const startSurah = (nextPageObj?.surahStarts || []).find(st => firstLn && st.beforeLine === firstLn.l);
+            const surahMeta = startSurah ? quranData.surahs.find(s => s.id === startSurah.s) : null;
+            if (picked.length > 0) {
+                nextPagePreview = {
+                    page: p + 1,
+                    wordsText: picked.join(' '),
+                    surahName: surahMeta ? surahMeta.name : null,
+                };
+            }
+        }
+
         return {
             page: p,
             surahs: quranData.surahs,
             ayahs: ayahsWithWords,
             mushafLines,
             surahStarts: pageLinesObj?.surahStarts || [],
+            nextPagePreview,
         };
     };
 
