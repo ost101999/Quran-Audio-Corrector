@@ -296,28 +296,90 @@ export function buildQuranWordIndex(quranPagesData) {
 
 function stripNonVersePreamble(spokenTokens) {
     if (!Array.isArray(spokenTokens) || spokenTokens.length === 0) return [];
-    let start = 0;
-    // Skip Isti'adhah if spoken at start
-    if (
-        spokenTokens.length >= 5 &&
-        spokenTokens[0] === 'اعوذ' &&
-        spokenTokens[1] === 'بالله'
+    let tokens = spokenTokens.slice();
+
+    // 1. Strip full or left-clipped Isti'adhah at the start (when followed by more recitation)
+    if (tokens.length >= 5 && tokens[0] === 'اعوذ' && tokens[1] === 'بالله') {
+        const end = Math.min(tokens.length, 5);
+        tokens = tokens.slice(end);
+    } else if (
+        tokens.length >= 6 &&
+        tokens[0] === 'بالله' &&
+        tokens[1] === 'من' &&
+        tokens[2] === 'الشيطان' &&
+        tokens[3] === 'الرجيم'
     ) {
-        start = Math.min(spokenTokens.length, 5);
-    }
-    const rest = spokenTokens.slice(start);
-    // Strip Basmalah only if there are MORE words after it (Surah transition),
-    // otherwise keep it so Surah 1:1 still matches!
-    if (
-        rest.length > 4 &&
-        rest[0] === 'بسم' &&
-        rest[1] === 'الله' &&
-        toPhoneticSkeleton(rest[2]) === 'ارحمن' &&
-        rest[3] === 'الرحيم'
+        tokens = tokens.slice(4);
+    } else if (
+        tokens.length >= 5 &&
+        tokens[0] === 'من' &&
+        tokens[1] === 'الشيطان' &&
+        tokens[2] === 'الرجيم'
     ) {
-        return rest.slice(4);
+        tokens = tokens.slice(3);
     }
-    return rest;
+
+    // 2. Strip full or left-clipped Basmalah at start when followed by actual Surah text
+    // (preserve standalone 4-word Basmalah for Surah 1:1!)
+    if (
+        tokens.length > 4 &&
+        tokens[0] === 'بسم' &&
+        tokens[1] === 'الله' &&
+        toPhoneticSkeleton(tokens[2]) === 'ارحمن' &&
+        tokens[3] === 'الرحيم'
+    ) {
+        tokens = tokens.slice(4);
+    } else if (
+        tokens.length >= 5 &&
+        tokens[0] === 'الله' &&
+        toPhoneticSkeleton(tokens[1]) === 'ارحمن' &&
+        tokens[2] === 'الرحيم'
+    ) {
+        tokens = tokens.slice(3);
+    } else if (
+        tokens.length >= 4 &&
+        toPhoneticSkeleton(tokens[0]) === 'ارحمن' &&
+        tokens[1] === 'الرحيم'
+    ) {
+        tokens = tokens.slice(2);
+    }
+
+    // 3. Strip Basmalah appearing mid-window between end of one Surah and start of the next
+    // (skip stripping when preceded by 'وانه' as in Surah 27:30)
+    if (tokens.length >= 6) {
+        for (let idx = 1; idx <= tokens.length - 5; idx++) {
+            if (
+                tokens[idx] === 'بسم' &&
+                tokens[idx + 1] === 'الله' &&
+                toPhoneticSkeleton(tokens[idx + 2]) === 'ارحمن' &&
+                tokens[idx + 3] === 'الرحيم' &&
+                tokens[idx - 1] !== 'وانه'
+            ) {
+                tokens = tokens.slice(0, idx).concat(tokens.slice(idx + 4));
+                break;
+            }
+        }
+    }
+
+    return tokens;
+}
+
+function getMaxContiguousRun(matchOps) {
+    if (!Array.isArray(matchOps) || matchOps.length === 0) return 0;
+    let best = 1;
+    let cur = 1;
+    for (let i = 1; i < matchOps.length; i++) {
+        if (
+            matchOps[i].targetIdx - matchOps[i - 1].targetIdx === 1 &&
+            matchOps[i].spokenIdx - matchOps[i - 1].spokenIdx === 1
+        ) {
+            cur++;
+            if (cur > best) best = cur;
+        } else {
+            cur = 1;
+        }
+    }
+    return best;
 }
 
 function alignWindow(spokenTokens, targetWords) {
@@ -505,6 +567,9 @@ export class QuranTrackerSession {
 
     getPositionState() {
         const w = this.index.words[this.cursorIdx] || null;
+        const offWord = this.offTrack && this.offTrackTargetIdx != null
+            ? (this.index.words[this.offTrackTargetIdx] || null)
+            : null;
         return {
             locked: this.locked,
             cursorIdx: this.cursorIdx,
@@ -516,6 +581,7 @@ export class QuranTrackerSession {
             uthmaniWord: w ? w.uthmani : '',
             offTrack: Boolean(this.offTrack),
             offTrackTargetIdx: this.offTrack ? this.offTrackTargetIdx : null,
+            offTrackPage: offWord ? offWord.page : null,
             mistakes: this.getActiveMistakes(),
         };
     }
@@ -700,44 +766,115 @@ export class QuranTrackerSession {
         const winStart = Math.max(0, this.cursorIdx - 20);
         const winEnd = Math.min(words.length, this.cursorIdx + lookahead);
         const windowSlice = words.slice(winStart, winEnd);
-        const aln = alignWindow(spokenTokens, windowSlice);
 
-        let matchOps = aln.ops.filter(o => o.type === 'match');
+        const evaluateWindowTokens = (toks) => {
+            const localAln = alignWindow(toks, windowSlice);
+            let opsMatched = localAln.ops.filter(o => o.type === 'match');
 
-        // Trim unreliable rightmost edge match when Whisper cuts off a trailing word mid-syllable
-        // (e.g. "عَلَيْهِمْ أَنْفُ..." transcribed as "عَلَيْهِمْ أَنْ" falsely matching "أَنْ" several words ahead)
-        while (matchOps.length >= 2) {
-            const lastM = matchOps[matchOps.length - 1];
-            const prevM = matchOps[matchOps.length - 2];
-            const edgeTok = spokenTokens[lastM.spokenIdx] || '';
-            const hasTargetGapBeforeEdge = lastM.targetIdx - prevM.targetIdx > 1;
-            const atRightEdge = lastM.spokenIdx >= spokenTokens.length - 1;
-            if (atRightEdge && edgeTok.length <= 3 && hasTargetGapBeforeEdge) {
-                matchOps = matchOps.slice(0, -1);
-            } else {
-                break;
+            // Trim unreliable rightmost edge match when Whisper cuts off a trailing word mid-syllable
+            // (e.g. "عَلَيْهِمْ أَنْفُ..." transcribed as "عَلَيْهِمْ أَنْ" falsely matching "أَنْ" several words ahead)
+            while (opsMatched.length >= 2) {
+                const lastM = opsMatched[opsMatched.length - 1];
+                const prevM = opsMatched[opsMatched.length - 2];
+                const edgeTok = toks[lastM.spokenIdx] || '';
+                const hasTargetGapBeforeEdge = lastM.targetIdx - prevM.targetIdx > 1;
+                const atRightEdge = lastM.spokenIdx >= toks.length - 1;
+                if (atRightEdge && edgeTok.length <= 3 && hasTargetGapBeforeEdge) {
+                    opsMatched = opsMatched.slice(0, -1);
+                } else {
+                    break;
+                }
+            }
+
+            const ratio = toks.length > 0 ? (opsMatched.length / toks.length) : 0;
+            const firstFlat = opsMatched.length > 0 ? winStart + opsMatched[0].targetIdx : -1;
+            const lastFlat = opsMatched.length > 0 ? winStart + opsMatched[opsMatched.length - 1].targetIdx : -1;
+            const gap = firstFlat - (this.cursorIdx + 1);
+            const contiguousRun = getMaxContiguousRun(opsMatched);
+
+            let allowed = false;
+            if (this.trackingOnly) {
+                const strongBackOrLocal = (opsMatched.length >= 2 && ratio >= 0.45) || (contiguousRun >= 3 && ratio >= 0.35);
+                if (gap <= 6) {
+                    // Reject weak backward coincidences (e.g. 2 common words out of 7 from another page)
+                    allowed = lastFlat <= this.cursorIdx
+                        ? ((opsMatched.length >= 2 && ratio >= 0.55) || contiguousRun >= 3)
+                        : strongBackOrLocal;
+                } else if (gap <= 20) {
+                    allowed = opsMatched.length >= 3 && (ratio >= 0.45 || contiguousRun >= 3);
+                } else if (gap <= 45) {
+                    allowed = opsMatched.length >= 3 && ratio >= 0.55;
+                }
+            } else if (opsMatched.length >= 2 && ratio >= 0.5) {
+                if (gap <= 2) {
+                    allowed = true;
+                } else if (gap <= 8) {
+                    allowed = opsMatched.length >= 3 && ratio >= 0.6;
+                } else {
+                    allowed = opsMatched.length >= 4 && ratio >= 0.7;
+                }
+            }
+
+            return {
+                toks,
+                aln: localAln,
+                matchOps: opsMatched,
+                matchRatio: ratio,
+                candidateFirstFlat: firstFlat,
+                candidateLastFlat: lastFlat,
+                gapAhead: gap,
+                contiguousRun,
+                jumpAllowed: allowed,
+            };
+        };
+
+        let evalRes = evaluateWindowTokens(spokenTokens);
+
+        // If a noisy/overlapping prefix dragged down the whole window's matchRatio while the student's
+        // newest spoken words cleanly advance forward inside the local window, match the trailing 5 tokens.
+        if (this.trackingOnly && !evalRes.jumpAllowed && spokenTokens.length >= 6) {
+            const tailRes = evaluateWindowTokens(spokenTokens.slice(-5));
+            if (
+                tailRes.jumpAllowed &&
+                tailRes.matchOps.length >= 3 &&
+                tailRes.matchRatio >= 0.6 &&
+                tailRes.candidateLastFlat > this.cursorIdx
+            ) {
+                evalRes = tailRes;
             }
         }
 
-        const matchRatio = matchOps.length / spokenTokens.length;
+        const evalTokens = evalRes.toks;
+        const aln = evalRes.aln;
+        const matchOps = evalRes.matchOps;
+        const matchRatio = evalRes.matchRatio;
+        const candidateFirstFlat = evalRes.candidateFirstFlat;
+        const candidateLastFlat = evalRes.candidateLastFlat;
+        const gapAhead = evalRes.gapAhead;
+
+        // While already offTrack, do NOT snap back out of red alert on a coincidental 2-word overlap;
+        // require a clear 4+ word / >= 0.65 match near the cursor to clear offTrack.
+        const jumpAllowed = evalRes.jumpAllowed && (
+            !this.offTrack || (matchOps.length >= 4 && matchRatio >= 0.65)
+        );
 
         // Helper: check if a target word was merged/split at a spoken word boundary (e.g. ملجا من vs من جامن, ان لا vs الا)
         const isMergedOrSplitInSpoken = (arr, idx) => {
             const curr = arr[idx]?.norm || '';
             const prev = idx > 0 ? (arr[idx - 1]?.norm || '') : '';
             const next = idx + 1 < arr.length ? (arr[idx + 1]?.norm || '') : '';
-            if ((prev + curr === 'انلا' || curr + next === 'انلا') && spokenTokens.includes('الا')) return true;
+            if ((prev + curr === 'انلا' || curr + next === 'انلا') && evalTokens.includes('الا')) return true;
 
             const pairs = [];
             if (prev && curr) pairs.push(toPhoneticSkeleton(prev + curr));
             if (curr && next) pairs.push(toPhoneticSkeleton(curr + next));
             for (const tPair of pairs) {
                 if (!tPair || tPair.length < 4) continue;
-                for (let s = 0; s < spokenTokens.length; s++) {
-                    const s1 = toPhoneticSkeleton(spokenTokens[s]);
+                for (let s = 0; s < evalTokens.length; s++) {
+                    const s1 = toPhoneticSkeleton(evalTokens[s]);
                     if (s1.length >= 4 && boundedEditDistance(tPair, s1, 1) <= 1) return true;
-                    if (s + 1 < spokenTokens.length) {
-                        const s2 = toPhoneticSkeleton(spokenTokens[s] + spokenTokens[s + 1]);
+                    if (s + 1 < evalTokens.length) {
+                        const s2 = toPhoneticSkeleton(evalTokens[s] + evalTokens[s + 1]);
                         if (s2.length >= 4 && boundedEditDistance(tPair, s2, 1) <= 1) return true;
                     }
                 }
@@ -749,49 +886,21 @@ export class QuranTrackerSession {
             const tIdx = op.targetIdx ?? 0;
             if (isMergedOrSplitInSpoken(windowSlice, tIdx)) return true;
 
-            const spIdx = op.spokenIdx ?? (tIdx > 0 ? Math.min(spokenTokens.length - 1, Math.max(0, tIdx - (matchOps[0]?.targetIdx ?? 0))) : 0);
+            const spIdx = op.spokenIdx ?? (tIdx > 0 ? Math.min(evalTokens.length - 1, Math.max(0, tIdx - (matchOps[0]?.targetIdx ?? 0))) : 0);
             const spStart = Math.max(0, spIdx - 1);
-            const spEnd = Math.min(spokenTokens.length, spIdx + 2);
+            const spEnd = Math.min(evalTokens.length, spIdx + 2);
             const tStart = Math.max(0, tIdx - 1);
             const tEnd = Math.min(windowSlice.length, tIdx + 2);
 
-            const spJoined = toPhoneticSkeleton(spokenTokens.slice(spStart, spEnd).join(''));
+            const spJoined = toPhoneticSkeleton(evalTokens.slice(spStart, spEnd).join(''));
             const tJoined = toPhoneticSkeleton(windowSlice.slice(tStart, tEnd).map(w => w.norm).join(''));
             if (spJoined && tJoined && boundedEditDistance(spJoined, tJoined, 2) <= 2) return true;
 
             const tCurr = windowSlice[tIdx]?.norm || '';
-            const spTwo = spokenTokens.slice(Math.max(0, spIdx), Math.min(spokenTokens.length, spIdx + 2)).join('');
+            const spTwo = evalTokens.slice(Math.max(0, spIdx), Math.min(evalTokens.length, spIdx + 2)).join('');
             if (spTwo === 'انلا' && tCurr === 'الا') return true;
             return false;
         };
-
-        // Prevent common 2-word collisions from teleporting cursor far ahead
-        const candidateFirstFlat = matchOps.length > 0 ? winStart + matchOps[0].targetIdx : -1;
-        const candidateLastFlat = matchOps.length > 0 ? winStart + matchOps[matchOps.length - 1].targetIdx : -1;
-        const gapAhead = candidateFirstFlat - (this.cursorIdx + 1);
-        const hasContiguousTail =
-            matchOps.length >= 2 &&
-            matchOps[matchOps.length - 1].targetIdx - matchOps[matchOps.length - 2].targetIdx <= 2 &&
-            matchOps[matchOps.length - 1].spokenIdx - matchOps[matchOps.length - 2].spokenIdx <= 2;
-
-        let jumpAllowed = false;
-        if (this.trackingOnly) {
-            if (gapAhead <= 6) {
-                jumpAllowed = (matchOps.length >= 2 && matchRatio >= 0.35) || hasContiguousTail;
-            } else if (gapAhead <= 20) {
-                jumpAllowed = matchOps.length >= 3 && (matchRatio >= 0.45 || hasContiguousTail);
-            } else if (gapAhead <= 45) {
-                jumpAllowed = matchOps.length >= 3 && matchRatio >= 0.55;
-            }
-        } else if (matchOps.length >= 2 && matchRatio >= 0.5) {
-            if (gapAhead <= 2) {
-                jumpAllowed = true;
-            } else if (gapAhead <= 8) {
-                jumpAllowed = matchOps.length >= 3 && matchRatio >= 0.6;
-            } else {
-                jumpAllowed = matchOps.length >= 4 && matchRatio >= 0.7;
-            }
-        }
 
         if (jumpAllowed) {
             this.lastMatchedAtMs = nowMs;
@@ -820,7 +929,7 @@ export class QuranTrackerSession {
                     newMistake = this._recordMistake({
                         type: 'skipped',
                         targetWord: this.pendingSkip.targetWord,
-                        heardText: spokenTokens.slice(0, 3).join(' '),
+                        heardText: evalTokens.slice(0, 3).join(' '),
                         nowMs,
                     });
                     this.pendingSkip = null;
@@ -833,7 +942,7 @@ export class QuranTrackerSession {
             }
 
             // Detect bounded mistakes STRICTLY inside interior matched anchors (ignoring sliding-window edge cuts!)
-            const interiorMatches = matchOps.filter(o => o.spokenIdx >= 0 && o.spokenIdx <= spokenTokens.length - 1);
+            const interiorMatches = matchOps.filter(o => o.spokenIdx >= 0 && o.spokenIdx <= evalTokens.length - 1);
             const firstOpIdx = aln.ops.indexOf(matchOps[0]);
             const lastOpIdx = aln.ops.lastIndexOf(matchOps[matchOps.length - 1]);
 
@@ -844,7 +953,7 @@ export class QuranTrackerSession {
                 const badOp = badOps[0];
                 if (badOp) {
                     const targetWord = windowSlice[badOp.targetIdx];
-                    const heardToken = badOp.type === 'sub' ? spokenTokens[badOp.spokenIdx] : '';
+                    const heardToken = badOp.type === 'sub' ? evalTokens[badOp.spokenIdx] : '';
                     if (
                         targetWord &&
                         targetWord.idx >= this.cursorIdx - 1 &&
@@ -874,7 +983,7 @@ export class QuranTrackerSession {
                         } else {
                             // Wrong word ('sub'): emit directly on clean interior anchor frames (>= 75% match over 5+ words),
                             // otherwise confirm across 2 frames so single-frame ASR slurs never flash false red
-                            const highConfidenceInteriorSub = matchRatio >= 0.75 && spokenTokens.length >= 5;
+                            const highConfidenceInteriorSub = matchRatio >= 0.75 && evalTokens.length >= 5;
                             if (
                                 highConfidenceInteriorSub ||
                                 (this.pendingMismatch &&
@@ -909,7 +1018,7 @@ export class QuranTrackerSession {
                     newMistake = this._recordMistake({
                         type: 'skipped',
                         targetWord: unseenSkipped[0],
-                        heardText: spokenTokens.slice(0, 3).join(' '),
+                        heardText: evalTokens.slice(0, 3).join(' '),
                         nowMs,
                     });
                     this.pendingSkip = null;
@@ -919,7 +1028,7 @@ export class QuranTrackerSession {
                         newMistake = this._recordMistake({
                             type: 'skipped',
                             targetWord: onlyWord,
-                            heardText: spokenTokens.slice(0, 3).join(' '),
+                            heardText: evalTokens.slice(0, 3).join(' '),
                             nowMs,
                         });
                         this.pendingSkip = null;
@@ -939,8 +1048,8 @@ export class QuranTrackerSession {
                 const trailingBad = aln.ops.slice(lastOpIdx + 1).find(o => (o.type === 'sub' || o.type === 'ins') && !isBoundarySplitOrMerge(o));
                 const expectedNext = words[Math.min(words.length - 1, this.cursorIdx + 1)];
                 if (trailingBad && expectedNext && !this.seenStrongWordsSet.has(expectedNext.idx)) {
-                    const trailingHeard = spokenTokens[trailingBad.spokenIdx] || '';
-                    if (trailingHeard.length >= 3 && trailingBad.spokenIdx < spokenTokens.length - 1) {
+                    const trailingHeard = evalTokens[trailingBad.spokenIdx] || '';
+                    if (trailingHeard.length >= 3 && trailingBad.spokenIdx < evalTokens.length - 1) {
                         if (
                             this.pendingMismatch &&
                             this.pendingMismatch.expectedIdx === expectedNext.idx &&
@@ -1004,7 +1113,7 @@ export class QuranTrackerSession {
         if (
             this.trackingOnly &&
             spokenTokens.length >= 3 &&
-            (this.unmatchedStreak >= 2 || (this.lastMatchedAtMs > 0 && nowMs - this.lastMatchedAtMs >= 2000))
+            (this.unmatchedStreak >= 2 || (this.lastMatchedAtMs > 0 && nowMs - this.lastMatchedAtMs >= 2000) || this.offTrack)
         ) {
             const located = this._autoLocate(spokenTokens);
             if (located) {
@@ -1026,7 +1135,7 @@ export class QuranTrackerSession {
                     located.endFlatIdx - this.cursorIdx <= MAX_GREEN_WORDS
                 );
 
-                if ((sameSurahWithin5Lines || nextSurahWithin5Lines) && located.matchedCount >= 3) {
+                if ((sameSurahWithin5Lines || nextSurahWithin5Lines) && located.matchedCount >= 3 && (!located.ambiguous || located.matchedCount >= 4)) {
                     this.cursorIdx = located.endFlatIdx;
                     this.locked = true;
                     this.pendingMismatch = null;
@@ -1044,8 +1153,16 @@ export class QuranTrackerSession {
                     return { state: this.getPositionState(), newMistake: null, matched: true, relocated: true };
                 }
 
+                // Already offTrack: keep offTrackTargetIdx updated continuously to where the student is currently reading
+                if (this.offTrack && located.matchedCount >= 4) {
+                    this.offTrackTargetIdx = located.endFlatIdx;
+                    return { state: this.getPositionState(), newMistake: null, matched: false, offTrack: true };
+                }
+
                 if (located.matchedCount >= 4 && this.seenStrongWordsSet.size > 0) {
-                    if (this.offTrackPendingAt > 0 && nowMs - this.offTrackPendingAt < 4500) {
+                    const highConfRemote = located.matchedCount >= 6 && !located.ambiguous;
+                    const withinPendingWindow = this.offTrackPendingAt > 0 && nowMs - this.offTrackPendingAt < 8000;
+                    if (highConfRemote || withinPendingWindow) {
                         this.offTrack = true;
                         this.offTrackPendingAt = 0;
                         this.offTrackTargetIdx = located.endFlatIdx;

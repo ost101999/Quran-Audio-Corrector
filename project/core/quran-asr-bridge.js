@@ -40,6 +40,8 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
     let seqCounter = 0;
     let inFlight = false;
     let inFlightSince = 0;
+    let consecutiveTimeouts = 0;
+    let restartTimer = null;
     let lastStatus = { state: 'stopped', device: '', loadMs: 0 };
 
     const emitStatus = (patch) => {
@@ -47,7 +49,21 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
         if (onStatus) onStatus(lastStatus);
     };
 
+    const scheduleAutoRestart = () => {
+        if (!active || restartTimer) return;
+        restartTimer = setTimeout(() => {
+            restartTimer = null;
+            if (active && (!child || child.killed)) {
+                start();
+            }
+        }, 800);
+    };
+
     const start = () => {
+        if (restartTimer) {
+            clearTimeout(restartTimer);
+            restartTimer = null;
+        }
         if (child && !child.killed) {
             active = true;
             return { ok: true, status: lastStatus };
@@ -64,6 +80,7 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
         ready = false;
         inFlight = false;
         inFlightSince = 0;
+        consecutiveTimeouts = 0;
         buffer = '';
         emitStatus({ state: 'starting', device: '', error: '' });
 
@@ -95,10 +112,12 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
                     } else if (msg.type === 'transcript') {
                         inFlight = false;
                         inFlightSince = 0;
+                        consecutiveTimeouts = 0;
                         if (onTranscript) onTranscript(msg);
                     } else if (msg.type === 'error') {
                         inFlight = false;
                         inFlightSince = 0;
+                        consecutiveTimeouts = 0;
                         if (msg.fatal) {
                             emitStatus({ state: 'error', error: msg.message || 'تعذر تشغيل محرك التلاوة' });
                         }
@@ -120,7 +139,8 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
             inFlight = false;
             inFlightSince = 0;
             if (wasActive) {
-                emitStatus({ state: 'stopped' });
+                emitStatus({ state: 'starting' });
+                scheduleAutoRestart();
             } else {
                 emitStatus({ state: 'stopped', error: '' });
             }
@@ -134,6 +154,11 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
         ready = false;
         inFlight = false;
         inFlightSince = 0;
+        consecutiveTimeouts = 0;
+        if (restartTimer) {
+            clearTimeout(restartTimer);
+            restartTimer = null;
+        }
         if (child && !child.killed) {
             const ref = child;
             try {
@@ -174,9 +199,18 @@ function createQuranAsrBridge({ baseDir, onStatus, onTranscript, onError }) {
     };
 
     const isBusyNow = () => {
-        if (inFlight && inFlightSince > 0 && Date.now() - inFlightSince > 6000) {
+        if (inFlight && inFlightSince > 0 && Date.now() - inFlightSince > 5000) {
             inFlight = false;
             inFlightSince = 0;
+            consecutiveTimeouts++;
+            if (consecutiveTimeouts >= 2 && active && child && !child.killed) {
+                consecutiveTimeouts = 0;
+                const hung = child;
+                child = null;
+                ready = false;
+                try { hung.kill(); } catch { /* ignore */ }
+                scheduleAutoRestart();
+            }
         }
         return inFlight;
     };

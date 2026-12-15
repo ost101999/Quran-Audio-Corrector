@@ -59,6 +59,14 @@ interface TrackerPosition {
   uthmaniWord: string;
   offTrack?: boolean;
   offTrackTargetIdx?: number | null;
+  offTrackPage?: number | null;
+}
+
+interface TrackerTelemetry {
+  receivingSpeech?: boolean;
+  isResyncing?: boolean;
+  waitingForSpeech?: boolean;
+  offTrackPage?: number | null;
 }
 
 interface TrackerSnapshotState {
@@ -66,6 +74,7 @@ interface TrackerSnapshotState {
   trackingOnly?: boolean;
   asrStatus: { state: string; device: string; loadMs: number; error?: string };
   student: { id: string; name: string; sourcePdfPath: string };
+  telemetry?: TrackerTelemetry;
   position: TrackerPosition;
 }
 
@@ -361,6 +370,7 @@ export default function TrackerMushafView() {
 
   const pos = trackerState?.position;
   const asr = trackerState?.asrStatus;
+  const telemetry = trackerState?.telemetry;
   const isLocked = Boolean(pos?.locked);
   const currentSurah = mushafLines[0]?.items?.[0]?.s ?? pageAyahs[0]?.surah ?? pos?.surah ?? 1;
   const headerSurahName = surahNamesMap.get(currentSurah) || '';
@@ -370,6 +380,9 @@ export default function TrackerMushafView() {
   const isIntroSpecialPage = displayedPage <= 2;
   const isOffTrack = Boolean(isLocked && !isPeeking && pos?.offTrack);
   const canAcceptOffTrackJump = Boolean(isOffTrack && pos?.offTrackTargetIdx != null && pos.offTrackTargetIdx >= 0);
+  const isResyncing = Boolean(!isOffTrack && !isPeeking && telemetry?.isResyncing);
+  const waitingForSpeech = Boolean(!isOffTrack && !isPeeking && !isResyncing && telemetry?.waitingForSpeech);
+  const offTrackPageNum = pos?.offTrackPage ?? telemetry?.offTrackPage ?? null;
 
   const acceptOffTrackJump = useCallback(() => {
     if (!canAcceptOffTrackJump || pos?.offTrackTargetIdx == null) return;
@@ -498,11 +511,15 @@ export default function TrackerMushafView() {
 
   const statusDotClass = isOffTrack
     ? 'bg-rose-600 shadow-[0_0_10px_rgba(225,29,72,0.85)]'
-    : isReady
-      ? 'bg-emerald-600 shadow-[0_0_8px_rgba(5,150,105,0.75)]'
-      : isLoadingModel
-        ? 'bg-amber-500 animate-pulse'
-        : 'bg-rose-600';
+    : isResyncing
+      ? 'bg-amber-500 animate-pulse shadow-[0_0_8px_rgba(245,158,11,0.75)]'
+      : waitingForSpeech
+        ? 'bg-amber-600/80'
+        : isReady
+          ? 'bg-emerald-600 shadow-[0_0_8px_rgba(5,150,105,0.75)]'
+          : isLoadingModel
+            ? 'bg-amber-500 animate-pulse'
+            : 'bg-rose-600';
 
   const chromeOpacity = Math.min(1, pageOpacity + 0.08);
 
@@ -578,11 +595,11 @@ export default function TrackerMushafView() {
                   type="button"
                   onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
                   title="اضغط للانتقال إلى موضع الطالب"
-                  className={`hud-no-drag text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600/15 text-rose-800 border border-rose-600/35 shrink-0 ${
+                  className={`hud-no-drag text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600/15 text-rose-800 border border-rose-600/35 shrink-0 whitespace-nowrap ${
                     canAcceptOffTrackJump ? 'cursor-pointer hover:bg-rose-600/25' : ''
                   }`}
                 >
-                  خارج المسار
+                  {offTrackPageNum ? `خارج المسار — ص ${toHindiDigits(offTrackPageNum)}` : 'خارج المسار'}
                 </button>
               )}
               {!isLoadingModel && !isOffTrack && isReady && isPeeking && (
@@ -590,7 +607,17 @@ export default function TrackerMushafView() {
                   تصفح
                 </span>
               )}
-              {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && (
+              {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && isResyncing && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-[#7C5613] border border-amber-600/35 animate-pulse shrink-0 whitespace-nowrap">
+                  يعيد المزامنة...
+                </span>
+              )}
+              {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && waitingForSpeech && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-[#7C5613] border border-amber-600/25 shrink-0 whitespace-nowrap">
+                  بانتظار الصوت
+                </span>
+              )}
+              {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && !waitingForSpeech && (
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 shrink-0">
                   يتتبع
                 </span>

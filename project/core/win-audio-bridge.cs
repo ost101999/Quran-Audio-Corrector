@@ -217,8 +217,9 @@ namespace QuranCorrectorAudioBridge
 
             try
             {
+                Dictionary<int, int> allParents = new Dictionary<int, int>();
+                Dictionary<int, string> allExeNames = new Dictionary<int, string>();
                 Dictionary<int, int> zoomParents = new Dictionary<int, int>();
-                HashSet<int> hasZoomChild = new HashSet<int>();
                 PROCESSENTRY32 entry = new PROCESSENTRY32();
                 entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
 
@@ -226,25 +227,19 @@ namespace QuranCorrectorAudioBridge
                 {
                     do
                     {
+                        int pid = (int)entry.th32ProcessID;
+                        int ppid = (int)entry.th32ParentProcessID;
                         string exe = entry.szExeFile ?? "";
+                        allParents[pid] = ppid;
+                        allExeNames[pid] = exe;
                         if (string.Equals(exe, "Zoom.exe", StringComparison.OrdinalIgnoreCase))
                         {
-                            int pid = (int)entry.th32ProcessID;
-                            int ppid = (int)entry.th32ParentProcessID;
                             zoomParents[pid] = ppid;
                         }
                     } while (Process32Next(snap, ref entry));
                 }
 
                 if (zoomParents.Count == 0) return 0;
-
-                foreach (KeyValuePair<int, int> kv in zoomParents)
-                {
-                    if (zoomParents.ContainsKey(kv.Value))
-                    {
-                        hasZoomChild.Add(kv.Value);
-                    }
-                }
 
                 List<int> roots = new List<int>();
                 foreach (KeyValuePair<int, int> kv in zoomParents)
@@ -257,17 +252,51 @@ namespace QuranCorrectorAudioBridge
 
                 if (roots.Count == 0)
                 {
-                    foreach (int pid in zoomParents.Keys) return pid;
-                    return 0;
+                    foreach (int pid in zoomParents.Keys) roots.Add(pid);
                 }
 
+                // Map every process back to its top-level Zoom.exe root and score active trees
+                Dictionary<int, int> treeScores = new Dictionary<int, int>();
+                foreach (int r in roots) treeScores[r] = 1;
+
+                foreach (KeyValuePair<int, int> kv in allParents)
+                {
+                    int cur = kv.Key;
+                    int hops = 0;
+                    int ownerRoot = 0;
+                    while (hops < 16 && allParents.ContainsKey(cur))
+                    {
+                        if (treeScores.ContainsKey(cur))
+                        {
+                            ownerRoot = cur;
+                            break;
+                        }
+                        int next = allParents[cur];
+                        if (next == cur || next == 0) break;
+                        cur = next;
+                        hops++;
+                    }
+                    if (ownerRoot != 0 && kv.Key != ownerRoot)
+                    {
+                        string childExe = "";
+                        allExeNames.TryGetValue(kv.Key, out childExe);
+                        int weight = string.Equals(childExe, "CptHost.exe", StringComparison.OrdinalIgnoreCase) ? 6 : 1;
+                        treeScores[ownerRoot] = treeScores[ownerRoot] + weight;
+                    }
+                }
+
+                int bestPid = roots[0];
+                int bestScore = -1;
                 foreach (int r in roots)
                 {
-                    if (hasZoomChild.Contains(r)) return r;
+                    int sc = treeScores.ContainsKey(r) ? treeScores[r] : 0;
+                    if (sc > bestScore || (sc == bestScore && r < bestPid))
+                    {
+                        bestScore = sc;
+                        bestPid = r;
+                    }
                 }
-
-                roots.Sort();
-                return roots[0];
+                return bestPid;
             }
             finally
             {

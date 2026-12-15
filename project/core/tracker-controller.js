@@ -48,7 +48,7 @@ function syncWordIndexPagesWithMushafLines(wordIndex, quranPageLines) {
     }
 }
 
-function pcm16HasSpeech(bytes, threshold = 0.0012) {
+function pcm16HasSpeech(bytes, threshold = 0.0007) {
     if (!bytes || bytes.length < 320) return false;
     const sampleCount = Math.floor(bytes.length / 2);
     let sumSq = 0;
@@ -76,6 +76,7 @@ function createTrackerController({
     // Flip to false when ready to re-enable mistake alerts and PDF annotation writing
     const TRACKING_ONLY_MODE = true;
     const WINDOW_BYTES = 24000 * 2 * 3.0; // 3.0 seconds @ 24kHz mono PCM16
+    const RESYNC_WINDOW_BYTES = 24000 * 2 * 1.8; // focused 1.8s window when resyncing past stale speech
     const MAX_RING_BYTES = 24000 * 2 * 3.6;
 
     let quranData = null;
@@ -95,6 +96,9 @@ function createTrackerController({
     let followupTimer = null;
     let lastSpeechChunkAt = 0;
     let lastSubmittedAt = 0;
+    let sessionStartedAt = 0;
+    let lastProgressAtMs = 0;
+    let lastTelemetryKey = '';
 
     const ensureDataAndEngine = async () => {
         if (!quranData) {
@@ -121,6 +125,32 @@ function createTrackerController({
         }
     };
 
+    const computeTelemetry = (pos, now = Date.now()) => {
+        const receivingSpeech = Boolean(active && lastSpeechChunkAt > 0 && (now - lastSpeechChunkAt) <= 4500);
+        const isResyncing = Boolean(
+            active &&
+            pos.locked &&
+            !pos.offTrack &&
+            receivingSpeech &&
+            lastProgressAtMs > 0 &&
+            (now - lastProgressAtMs) >= 4500
+        );
+        const waitingForSpeech = Boolean(
+            active &&
+            pos.locked &&
+            !pos.offTrack &&
+            !receivingSpeech &&
+            ((lastSpeechChunkAt > 0 && (now - lastSpeechChunkAt) > 7000) ||
+             (lastSpeechChunkAt === 0 && sessionStartedAt > 0 && (now - sessionStartedAt) > 7000))
+        );
+        return {
+            receivingSpeech,
+            isResyncing,
+            waitingForSpeech,
+            offTrackPage: pos.offTrack ? (pos.offTrackPage ?? null) : null,
+        };
+    };
+
     const getSnapshotState = () => {
         const pos = session ? session.getPositionState() : {
             locked: false,
@@ -131,6 +161,9 @@ function createTrackerController({
             wordIdx: 0,
             totalWordsInAyah: 1,
             uthmaniWord: '',
+            offTrack: false,
+            offTrackTargetIdx: null,
+            offTrackPage: null,
             mistakes: [],
         };
         return {
@@ -138,12 +171,16 @@ function createTrackerController({
             trackingOnly: TRACKING_ONLY_MODE,
             asrStatus: { ...asrStatus },
             student: { ...currentStudent },
+            telemetry: computeTelemetry(pos),
             position: TRACKING_ONLY_MODE ? { ...pos, mistakes: [] } : pos,
         };
     };
 
     const emitState = () => {
-        if (onStateChange) onStateChange(getSnapshotState());
+        const snap = getSnapshotState();
+        const t = snap.telemetry;
+        lastTelemetryKey = `${t.receivingSpeech ? 1 : 0}${t.isResyncing ? 1 : 0}${t.waitingForSpeech ? 1 : 0}`;
+        if (onStateChange) onStateChange(snap);
     };
 
     const clearAudioRing = () => {
@@ -157,17 +194,27 @@ function createTrackerController({
         }
     };
 
-    const getRecentWindowBytes = () => {
+    const getRecentWindowBytes = (maxBytes = WINDOW_BYTES) => {
         if (ringByteLen === 0) return null;
         const merged = Buffer.concat(ringChunks, ringByteLen);
-        if (merged.length <= WINDOW_BYTES) return merged;
-        return merged.subarray(merged.length - WINDOW_BYTES);
+        if (merged.length <= maxBytes) return merged;
+        return merged.subarray(merged.length - maxBytes);
     };
 
     const runAsrCycle = () => {
-        if (!active || !asrBridge || !asrBridge.isReady() || asrBridge.isBusy() || !session) return;
+        if (!active || !session) return;
+        const pos = session.getPositionState();
+        const t = computeTelemetry(pos);
+        const key = `${t.receivingSpeech ? 1 : 0}${t.isResyncing ? 1 : 0}${t.waitingForSpeech ? 1 : 0}`;
+        if (key !== lastTelemetryKey) {
+            emitState();
+        }
+        if (!asrBridge || !asrBridge.isReady() || asrBridge.isBusy()) return;
         if (lastSpeechChunkAt === 0 || lastSpeechChunkAt <= lastSubmittedAt - 150) return;
-        const winBytes = getRecentWindowBytes();
+
+        // When locked & student keeps speaking > 4.5s without cursor progress, send a tighter 1.8s window
+        // so old stale audio drops quickly and resyncing succeeds immediately.
+        const winBytes = getRecentWindowBytes(t.isResyncing ? RESYNC_WINDOW_BYTES : WINDOW_BYTES);
         if (!winBytes || winBytes.length < 24000 * 2 * 0.6) return;
 
         lastSubmittedAt = Date.now();
@@ -211,6 +258,8 @@ function createTrackerController({
 
         clearAudioRing();
         active = true;
+        sessionStartedAt = Date.now();
+        lastProgressAtMs = sessionStartedAt;
 
         if (!asrBridge) {
             asrBridge = createQuranAsrBridge({
@@ -221,7 +270,15 @@ function createTrackerController({
                 },
                 onTranscript: (tr) => {
                     if (active && session && !tr.silent && tr.text) {
+                        const prevState = session.getPositionState();
                         const res = session.processTranscript(tr.text, Date.now());
+                        if (
+                            res.matched ||
+                            res.state?.cursorIdx !== prevState.cursorIdx ||
+                            res.state?.offTrack !== prevState.offTrack
+                        ) {
+                            lastProgressAtMs = Date.now();
+                        }
                         emitState();
                         if (!TRACKING_ONLY_MODE && res.newMistake && onMistakeAlert) {
                             onMistakeAlert(res.newMistake, getSnapshotState());
@@ -411,6 +468,7 @@ function createTrackerController({
         await ensureDataAndEngine();
         if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
         session.setManualSurah(surah);
+        lastProgressAtMs = Date.now();
         emitState();
         return getSnapshotState();
     };
@@ -419,6 +477,7 @@ function createTrackerController({
         await ensureDataAndEngine();
         if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
         session.setManualPage(page);
+        lastProgressAtMs = Date.now();
         emitState();
         return getSnapshotState();
     };
@@ -427,6 +486,7 @@ function createTrackerController({
         await ensureDataAndEngine();
         if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
         session.jumpToWordIdx(flatIdx, true, true);
+        lastProgressAtMs = Date.now();
         emitState();
         return getSnapshotState();
     };
@@ -436,6 +496,7 @@ function createTrackerController({
         if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
         clearAudioRing();
         session.setAutoDetectMode();
+        lastProgressAtMs = Date.now();
         emitState();
         return getSnapshotState();
     };

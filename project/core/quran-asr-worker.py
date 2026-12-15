@@ -288,12 +288,12 @@ def main():
 
             rms = float(np.sqrt(np.mean(audio_16k * audio_16k)))
             peak = float(np.max(np.abs(audio_16k)))
-            if rms < 0.0012 or peak < 0.006:
+            if rms < 0.0007 or peak < 0.004:
                 emit({"type": "transcript", "seq": seq, "text": "", "rms": round(rms, 5), "silent": True})
                 continue
 
             if peak < 0.35:
-                gain = min(0.6 / max(peak, 1e-4), 12.0)
+                gain = min(0.6 / max(peak, 1e-4), 14.0)
                 audio_16k = np.clip(audio_16k * gain, -1.0, 1.0)
 
             t_inf = time.time()
@@ -302,7 +302,7 @@ def main():
                     audio_16k,
                     language="ar",
                     task="transcribe",
-                    beam_size=1,
+                    beam_size=2 if device == "cuda" else 1,
                     best_of=1,
                     no_repeat_ngram_size=3,
                     temperature=0.0,
