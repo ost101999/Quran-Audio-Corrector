@@ -239,6 +239,7 @@ export function buildQuranWordIndex(quranPagesData) {
     const pageStartIdx = new Map();
     const surahStartIdx = new Map();
     const bigramMap = new Map();
+    const unigramMap = new Map();
 
     const pages = Array.isArray(quranPagesData?.pages) ? quranPagesData.pages : [];
     for (const pObj of pages) {
@@ -273,6 +274,11 @@ export function buildQuranWordIndex(quranPagesData) {
                     splitNorms,
                 });
 
+                if (skel) {
+                    if (!unigramMap.has(skel)) unigramMap.set(skel, []);
+                    unigramMap.get(skel).push(flatIdx);
+                }
+
                 if (flatIdx > 0) {
                     const prev = words[flatIdx - 1];
                     const bgSkel = `${prev.skel} ${skel}`;
@@ -291,6 +297,7 @@ export function buildQuranWordIndex(quranPagesData) {
         pageStartIdx,
         surahStartIdx,
         bigramMap,
+        unigramMap,
     };
 }
 
@@ -614,7 +621,44 @@ export class QuranTrackerSession {
     _autoLocate(spokenTokens) {
         if (spokenTokens.length < 3) return null;
 
-        // Collect all bigram hit lists and sort rarest-first so common openings
+        const words = this.index.words;
+        const scored = [];
+        const evaluatedStarts = new Set();
+
+        const scoreCandidateStarts = (candList) => {
+            for (const candStart of candList) {
+                if (evaluatedStarts.has(candStart)) continue;
+                evaluatedStarts.add(candStart);
+
+                const lo = Math.max(0, candStart - spokenTokens.length - 3);
+                const hi = Math.min(words.length, candStart + spokenTokens.length + 6);
+                const slice = words.slice(lo, hi);
+                const aln = alignWindow(spokenTokens, slice);
+                const matchedCount = aln.ops.filter(o => o.type === 'match').length;
+                if (matchedCount < 3) continue;
+
+                const ratio = matchedCount / spokenTokens.length;
+                if (ratio < 0.45 && matchedCount < 5) continue;
+
+                let bonus = 0;
+                const endFlatIdx = lo + Math.max(0, aln.endTargetOffset);
+                const endWord = words[endFlatIdx] || slice[Math.max(0, aln.endTargetOffset)];
+                if (this.hintPage && endWord && Math.abs(endWord.page - this.hintPage) <= 2) bonus += 1.5;
+                if (this.hintSurah && endWord && endWord.surah === this.hintSurah) bonus += 1.2;
+                if (this.locked && this.cursorIdx >= 0 && endFlatIdx >= this.cursorIdx && endFlatIdx <= this.cursorIdx + 220) {
+                    bonus += 1.8;
+                }
+
+                scored.push({
+                    totalScore: aln.score + bonus,
+                    matchedCount,
+                    endFlatIdx,
+                    surah: endWord ? endWord.surah : 0,
+                });
+            }
+        };
+
+        // 1. Primary path: collect adjacent bigram hits sorted rarest-first so common openings
         // (e.g. "الذين آمنوا", "إن الله") never starve late Surahs in Juz 28-30.
         const bigramHitsList = [];
         for (let i = 0; i < spokenTokens.length - 1; i++) {
@@ -624,49 +668,48 @@ export class QuranTrackerSession {
                 bigramHitsList.push({ hits });
             }
         }
-        if (bigramHitsList.length === 0) return null;
-        bigramHitsList.sort((a, b) => a.hits.length - b.hits.length);
-
-        const candidates = new Set();
-        for (const entry of bigramHitsList) {
-            if (candidates.size >= 40 && entry.hits.length > 260) continue;
-            for (const h of entry.hits) {
-                if (candidates.size >= 320) break;
-                candidates.add(h);
+        if (bigramHitsList.length > 0) {
+            bigramHitsList.sort((a, b) => a.hits.length - b.hits.length);
+            const bigramCandidates = new Set();
+            for (const entry of bigramHitsList) {
+                if (bigramCandidates.size >= 40 && entry.hits.length > 260) continue;
+                for (const h of entry.hits) {
+                    if (bigramCandidates.size >= 320) break;
+                    bigramCandidates.add(h);
+                }
+                if (bigramCandidates.size >= 320) break;
             }
-            if (candidates.size >= 320) break;
+            scoreCandidateStarts(bigramCandidates);
         }
 
-        if (candidates.size === 0) return null;
-        const words = this.index.words;
-        const scored = [];
-
-        for (const candStart of candidates) {
-            const lo = Math.max(0, candStart - spokenTokens.length - 3);
-            const hi = Math.min(words.length, candStart + spokenTokens.length + 6);
-            const slice = words.slice(lo, hi);
-            const aln = alignWindow(spokenTokens, slice);
-            const matchedCount = aln.ops.filter(o => o.type === 'match').length;
-            if (matchedCount < 3) continue;
-
-            const ratio = matchedCount / spokenTokens.length;
-            if (ratio < 0.45 && matchedCount < 5) continue;
-
-            let bonus = 0;
-            const endFlatIdx = lo + Math.max(0, aln.endTargetOffset);
-            const endWord = words[endFlatIdx] || slice[Math.max(0, aln.endTargetOffset)];
-            if (this.hintPage && endWord && Math.abs(endWord.page - this.hintPage) <= 2) bonus += 1.5;
-            if (this.hintSurah && endWord && endWord.surah === this.hintSurah) bonus += 1.2;
-            if (this.locked && this.cursorIdx >= 0 && endFlatIdx >= this.cursorIdx && endFlatIdx <= this.cursorIdx + 220) {
-                bonus += 1.8;
+        // 2. Fallback path: if bigrams yielded no >= 4-word match (e.g. every pair had a 1-word ASR typo),
+        // search around rare individual words (hits <= 80) sorted rarest-first.
+        const hasStrongBigram = scored.some(c => c.matchedCount >= 4);
+        if (!hasStrongBigram && this.index.unigramMap) {
+            const unigramHitsList = [];
+            const seenSkels = new Set();
+            for (const tok of spokenTokens) {
+                const skel = toPhoneticSkeleton(tok);
+                if (skel.length < 3 || seenSkels.has(skel)) continue;
+                seenSkels.add(skel);
+                const hits = this.index.unigramMap.get(skel);
+                if (hits && hits.length > 0 && hits.length <= 80) {
+                    unigramHitsList.push({ hits });
+                }
             }
-
-            scored.push({
-                totalScore: aln.score + bonus,
-                matchedCount,
-                endFlatIdx,
-                surah: endWord ? endWord.surah : 0,
-            });
+            if (unigramHitsList.length > 0) {
+                unigramHitsList.sort((a, b) => a.hits.length - b.hits.length);
+                const unigramCandidates = new Set();
+                for (const entry of unigramHitsList) {
+                    for (const h of entry.hits) {
+                        if (evaluatedStarts.has(h)) continue;
+                        if (unigramCandidates.size >= 160) break;
+                        unigramCandidates.add(h);
+                    }
+                    if (unigramCandidates.size >= 160) break;
+                }
+                scoreCandidateStarts(unigramCandidates);
+            }
         }
 
         if (scored.length === 0) return null;

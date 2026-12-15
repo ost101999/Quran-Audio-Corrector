@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createQuranAsrBridge } = require('./quran-asr-bridge');
@@ -48,7 +49,7 @@ function syncWordIndexPagesWithMushafLines(wordIndex, quranPageLines) {
     }
 }
 
-function pcm16HasSpeech(bytes, threshold = 0.0007) {
+function pcm16HasSpeech(bytes, threshold = 0.0014) {
     if (!bytes || bytes.length < 320) return false;
     const sampleCount = Math.floor(bytes.length / 2);
     let sumSq = 0;
@@ -68,6 +69,7 @@ function pcm16HasSpeech(bytes, threshold = 0.0007) {
 
 function createTrackerController({
     baseDir,
+    userDataDir,
     onStateChange,
     onMistakeAlert,
     onSaveReport,
@@ -78,6 +80,15 @@ function createTrackerController({
     const WINDOW_BYTES = 24000 * 2 * 3.0; // 3.0 seconds @ 24kHz mono PCM16
     const RESYNC_WINDOW_BYTES = 24000 * 2 * 1.8; // focused 1.8s window when resyncing past stale speech
     const MAX_RING_BYTES = 24000 * 2 * 3.6;
+    const DEBUG_LOG_MAX_BYTES = 100 * 1024;
+    const resolvedDataDir = userDataDir || process.env.QAC_DATA_DIR || (
+        process.platform === 'win32'
+            ? path.join(process.env.APPDATA || os.homedir(), 'quran-audio-corrector')
+            : process.platform === 'darwin'
+                ? path.join(os.homedir(), 'Library', 'Application Support', 'quran-audio-corrector')
+                : path.join(os.homedir(), '.quran-audio-corrector')
+    );
+    const debugLogPath = path.join(resolvedDataDir, 'tracker-debug.log');
 
     let quranData = null;
     let quranPageLines = null;
@@ -99,6 +110,27 @@ function createTrackerController({
     let sessionStartedAt = 0;
     let lastProgressAtMs = 0;
     let lastTelemetryKey = '';
+    let lastHeardText = '';
+    let lastSilentLogAt = 0;
+
+    const appendDebugLog = (event, details = {}) => {
+        try {
+            fs.mkdirSync(resolvedDataDir, { recursive: true });
+            if (fs.existsSync(debugLogPath)) {
+                const st = fs.statSync(debugLogPath);
+                if (st.size > DEBUG_LOG_MAX_BYTES) {
+                    const buf = fs.readFileSync(debugLogPath);
+                    const tail = buf.subarray(Math.max(0, buf.length - 40 * 1024)).toString('utf8');
+                    const nl = tail.indexOf('\n');
+                    fs.writeFileSync(debugLogPath, nl >= 0 ? tail.slice(nl + 1) : tail, 'utf8');
+                }
+            }
+            const stamp = new Date().toISOString();
+            fs.appendFileSync(debugLogPath, `${stamp} [${event}] ${JSON.stringify(details)}\n`, 'utf8');
+        } catch {
+            // Never let diagnostic logging disrupt tracking
+        }
+    };
 
     const ensureDataAndEngine = async () => {
         if (!quranData) {
@@ -148,6 +180,7 @@ function createTrackerController({
             isResyncing,
             waitingForSpeech,
             offTrackPage: pos.offTrack ? (pos.offTrackPage ?? null) : null,
+            lastHeardText,
         };
     };
 
@@ -260,36 +293,59 @@ function createTrackerController({
         active = true;
         sessionStartedAt = Date.now();
         lastProgressAtMs = sessionStartedAt;
+        lastHeardText = '';
+        appendDebugLog('start', {
+            student: currentStudent.name || '',
+            mushafKey: nextKey || '',
+            resumedLocked: Boolean(session?.locked),
+        });
 
         if (!asrBridge) {
             asrBridge = createQuranAsrBridge({
                 baseDir,
                 onStatus: (st) => {
                     asrStatus = st;
+                    appendDebugLog('asr-status', { state: st.state, device: st.device || '', loadMs: st.loadMs || 0 });
                     emitState();
                 },
                 onTranscript: (tr) => {
+                    const now = Date.now();
                     if (active && session && !tr.silent && tr.text) {
+                        const cleanText = String(tr.text).trim();
+                        lastHeardText = cleanText.length > 90 ? cleanText.slice(0, 90) + '…' : cleanText;
                         const prevState = session.getPositionState();
-                        const res = session.processTranscript(tr.text, Date.now());
+                        const res = session.processTranscript(cleanText, now);
                         if (
                             res.matched ||
                             res.state?.cursorIdx !== prevState.cursorIdx ||
                             res.state?.offTrack !== prevState.offTrack
                         ) {
-                            lastProgressAtMs = Date.now();
+                            lastProgressAtMs = now;
                         }
+                        appendDebugLog('transcript', {
+                            rms: tr.rms,
+                            inferMs: tr.inferMs,
+                            matched: Boolean(res.matched),
+                            locked: Boolean(res.state?.locked),
+                            page: res.state?.page,
+                            pos: `${res.state?.surah}:${res.state?.ayah}`,
+                            offTrack: Boolean(res.state?.offTrack),
+                            text: cleanText,
+                        });
                         emitState();
                         if (!TRACKING_ONLY_MODE && res.newMistake && onMistakeAlert) {
                             onMistakeAlert(res.newMistake, getSnapshotState());
                         }
+                    } else if (active && (tr.silent || !tr.text) && now - lastSilentLogAt >= 5000) {
+                        lastSilentLogAt = now;
+                        appendDebugLog('silent-or-empty', { rms: tr.rms || 0, inferMs: tr.inferMs || 0 });
                     }
                     if (active && lastSpeechChunkAt > lastSubmittedAt + 40) {
                         if (followupTimer) clearTimeout(followupTimer);
                         followupTimer = setTimeout(() => {
                             followupTimer = null;
                             runAsrCycle();
-                        }, 15);
+                        }, 260);
                     }
                 },
                 onError: (err) => {
@@ -495,8 +551,10 @@ function createTrackerController({
         await ensureDataAndEngine();
         if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
         clearAudioRing();
+        lastHeardText = '';
         session.setAutoDetectMode();
         lastProgressAtMs = Date.now();
+        appendDebugLog('auto-detect-reset', {});
         emitState();
         return getSnapshotState();
     };

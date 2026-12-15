@@ -957,6 +957,7 @@ if (!gotSingleInstanceLock) {
         startHudCommandServer();
         trackerController = loadLiveCore('./core/tracker-controller').createTrackerController({
             baseDir: __dirname,
+            userDataDir: app.getPath('userData'),
             beforePdfWrite: async (pdfPath) => {
                 await triggerAutoSavePdfViewer(pdfPath);
             },

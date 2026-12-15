@@ -67,6 +67,7 @@ interface TrackerTelemetry {
   isResyncing?: boolean;
   waitingForSpeech?: boolean;
   offTrackPage?: number | null;
+  lastHeardText?: string;
 }
 
 interface TrackerSnapshotState {
@@ -383,6 +384,7 @@ export default function TrackerMushafView() {
   const isResyncing = Boolean(!isOffTrack && !isPeeking && telemetry?.isResyncing);
   const waitingForSpeech = Boolean(!isOffTrack && !isPeeking && !isResyncing && telemetry?.waitingForSpeech);
   const offTrackPageNum = pos?.offTrackPage ?? telemetry?.offTrackPage ?? null;
+  const lastHeardHint = telemetry?.lastHeardText ? `آخر ما سُمع: ${telemetry.lastHeardText}` : undefined;
 
   const acceptOffTrackJump = useCallback(() => {
     if (!canAcceptOffTrackJump || pos?.offTrackTargetIdx == null) return;
@@ -594,7 +596,7 @@ export default function TrackerMushafView() {
                 <button
                   type="button"
                   onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
-                  title="اضغط للانتقال إلى موضع الطالب"
+                  title={lastHeardHint ? `اضغط للانتقال إلى موضع الطالب\n${lastHeardHint}` : 'اضغط للانتقال إلى موضع الطالب'}
                   className={`hud-no-drag text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600/15 text-rose-800 border border-rose-600/35 shrink-0 whitespace-nowrap ${
                     canAcceptOffTrackJump ? 'cursor-pointer hover:bg-rose-600/25' : ''
                   }`}
@@ -603,27 +605,42 @@ export default function TrackerMushafView() {
                 </button>
               )}
               {!isLoadingModel && !isOffTrack && isReady && isPeeking && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-[#7C5613] border border-amber-600/30 shrink-0 whitespace-nowrap">
+                <span
+                  title={lastHeardHint}
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-[#7C5613] border border-amber-600/30 shrink-0 whitespace-nowrap"
+                >
                   تصفح
                 </span>
               )}
               {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && isResyncing && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-[#7C5613] border border-amber-600/35 animate-pulse shrink-0 whitespace-nowrap">
+                <span
+                  title={lastHeardHint}
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-[#7C5613] border border-amber-600/35 animate-pulse shrink-0 whitespace-nowrap"
+                >
                   يعيد المزامنة...
                 </span>
               )}
               {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && waitingForSpeech && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-[#7C5613] border border-amber-600/25 shrink-0 whitespace-nowrap">
+                <span
+                  title={lastHeardHint}
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-[#7C5613] border border-amber-600/25 shrink-0 whitespace-nowrap"
+                >
                   بانتظار الصوت
                 </span>
               )}
               {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && !waitingForSpeech && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 shrink-0">
+                <span
+                  title={lastHeardHint}
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 shrink-0"
+                >
                   يتتبع
                 </span>
               )}
               {!isLoadingModel && !isOffTrack && isReady && !isPeeking && (!isLocked || activeLineNumber === null) && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 animate-pulse shrink-0 whitespace-nowrap">
+                <span
+                  title={lastHeardHint}
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 animate-pulse shrink-0 whitespace-nowrap"
+                >
                   جاري الاستماع...
                 </span>
               )}
