@@ -806,7 +806,7 @@ async function startTrackerSession(studentPayload) {
                         sourcePdfPath: match.sourcePdfPath || '',
                     };
                 }
-                mushafKey = detected.filePath || detected.title || lastActiveStudent.sourcePdfPath || lastActiveStudent.name || '';
+                mushafKey = lastActiveStudent.sourcePdfPath || detected.filePath || lastActiveStudent.id || lastActiveStudent.name || detected.title || '';
             }
         } catch { /* ignore detection failures */ }
     }

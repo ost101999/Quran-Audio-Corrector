@@ -1453,7 +1453,7 @@ export class QuranTrackerSession {
                     return { state: this.getPositionState(), newMistake: null, matched: false, offTrack: true };
                 }
 
-                if (locWord && located.matchedCount >= 3 && (!located.ambiguous || located.matchedCount >= 4) && this.seenStrongWordsSet.size > 0) {
+                if (locWord && located.matchedCount >= 3 && (!located.ambiguous || located.matchedCount >= 4) && (this.seenStrongWordsSet.size > 0 || this.explicitWordLock)) {
                     this.remoteVotes = this.remoteVotes.filter(v => nowMs - v.at <= 8000);
                     this.remoteVotes.push({
                         targetIdx: located.endFlatIdx,

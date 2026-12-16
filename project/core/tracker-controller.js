@@ -266,10 +266,16 @@ function createTrackerController({
     };
 
     const normalizeMushafKey = (mushafKey, student) => {
-        return String(mushafKey || student?.sourcePdfPath || student?.id || student?.name || '')
+        const raw = String(student?.sourcePdfPath || mushafKey || student?.id || student?.name || '')
             .trim()
             .toLowerCase();
+        return raw.replace(/\\/g, '/');
     };
+
+    const createSession = (extraOpts = {}) => new trackerEngineMod.QuranTrackerSession(wordIndex, {
+        ...extraOpts,
+        trackingOnly: TRACKING_ONLY_MODE,
+    });
 
     const start = async ({ student, mushafKey, startPage, startSurah } = {}) => {
         await ensureDataAndEngine();
@@ -284,10 +290,9 @@ function createTrackerController({
         const nextKey = normalizeMushafKey(mushafKey, student || currentStudent);
         const isDifferentMushaf = Boolean(nextKey && lastTrackedMushafKey && nextKey !== lastTrackedMushafKey);
         if (!session || isDifferentMushaf || Number.isInteger(startPage) || Number.isInteger(startSurah)) {
-            session = new trackerEngineMod.QuranTrackerSession(wordIndex, {
+            session = createSession({
                 startPage: Number.isInteger(startPage) ? startPage : undefined,
                 startSurah: Number.isInteger(startSurah) ? startSurah : undefined,
-                trackingOnly: TRACKING_ONLY_MODE,
             });
         } else {
             session.prepareResume?.();
@@ -433,8 +438,13 @@ function createTrackerController({
             sourcePdfPath: student?.sourcePdfPath || '',
         };
         const newKey = normalizeMushafKey('', currentStudent);
-        if (newKey && lastTrackedMushafKey && newKey !== lastTrackedMushafKey) {
+        // Never destroy an active live tracking session when background polling detects another window/tab;
+        // only reset the cached session while idle so the next G2 open starts fresh for a genuinely new Mushaf.
+        if (!active && newKey && lastTrackedMushafKey && newKey !== lastTrackedMushafKey) {
+            appendDebugLog('student-mushaf-changed-idle', { prevKey: lastTrackedMushafKey, newKey });
             session = null;
+            lastTrackedMushafKey = newKey;
+        } else if (!lastTrackedMushafKey && newKey) {
             lastTrackedMushafKey = newKey;
         }
         if (active) emitState();
@@ -556,7 +566,7 @@ function createTrackerController({
 
     const setManualSurah = async (surah) => {
         await ensureDataAndEngine();
-        if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
+        if (!session) session = createSession();
         session.setManualSurah(surah);
         lastProgressAtMs = Date.now();
         emitState();
@@ -565,7 +575,7 @@ function createTrackerController({
 
     const setManualPage = async (page) => {
         await ensureDataAndEngine();
-        if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
+        if (!session) session = createSession();
         session.setManualPage(page);
         lastProgressAtMs = Date.now();
         emitState();
@@ -574,7 +584,7 @@ function createTrackerController({
 
     const jumpToWord = async (flatIdx) => {
         await ensureDataAndEngine();
-        if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
+        if (!session) session = createSession();
         session.jumpToWordIdx(flatIdx, true, true);
         lastProgressAtMs = Date.now();
         emitState();
@@ -583,7 +593,7 @@ function createTrackerController({
 
     const setAutoDetect = async () => {
         await ensureDataAndEngine();
-        if (!session) session = new trackerEngineMod.QuranTrackerSession(wordIndex);
+        if (!session) session = createSession();
         clearAudioRing();
         lastHeardText = '';
         session.setAutoDetectMode();
