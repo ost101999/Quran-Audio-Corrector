@@ -77,9 +77,9 @@ function createTrackerController({
 }) {
     // Flip to false when ready to re-enable mistake alerts and PDF annotation writing
     const TRACKING_ONLY_MODE = true;
-    const WINDOW_BYTES = 24000 * 2 * 3.0; // 3.0 seconds @ 24kHz mono PCM16
-    const RESYNC_WINDOW_BYTES = 24000 * 2 * 1.8; // focused 1.8s window when resyncing past stale speech
-    const MAX_RING_BYTES = 24000 * 2 * 3.6;
+    const WINDOW_BYTES = 24000 * 2 * 3.4; // 3.4 seconds @ 24kHz mono PCM16
+    const EXTENDED_WINDOW_BYTES = 24000 * 2 * 4.0; // widen to 4.0s when waiting > 4.5s for clear phrase anchor
+    const MAX_RING_BYTES = 24000 * 2 * 4.6;
     const DEBUG_LOG_MAX_BYTES = 100 * 1024;
     const resolvedDataDir = userDataDir || process.env.QAC_DATA_DIR || (
         process.platform === 'win32'
@@ -165,7 +165,7 @@ function createTrackerController({
             !pos.offTrack &&
             receivingSpeech &&
             lastProgressAtMs > 0 &&
-            (now - lastProgressAtMs) >= 4500
+            (now - lastProgressAtMs) >= 12000
         );
         const waitingForSpeech = Boolean(
             active &&
@@ -245,9 +245,16 @@ function createTrackerController({
         if (!asrBridge || !asrBridge.isReady() || asrBridge.isBusy()) return;
         if (lastSpeechChunkAt === 0 || lastSpeechChunkAt <= lastSubmittedAt - 150) return;
 
-        // When locked & student keeps speaking > 4.5s without cursor progress, send a tighter 1.8s window
-        // so old stale audio drops quickly and resyncing succeeds immediately.
-        const winBytes = getRecentWindowBytes(t.isResyncing ? RESYNC_WINDOW_BYTES : WINDOW_BYTES);
+        // Keep a full 3.4s window (expanding to 4.0s when delayed >= 4.5s) instead of shrinking,
+        // so Whisper always receives a complete multi-word phrase for reliable location locking.
+        const useExtended = Boolean(
+            pos.locked &&
+            !pos.offTrack &&
+            t.receivingSpeech &&
+            lastProgressAtMs > 0 &&
+            (Date.now() - lastProgressAtMs) >= 4500
+        );
+        const winBytes = getRecentWindowBytes(useExtended ? EXTENDED_WINDOW_BYTES : WINDOW_BYTES);
         if (!winBytes || winBytes.length < 24000 * 2 * 0.6) return;
 
         lastSubmittedAt = Date.now();
