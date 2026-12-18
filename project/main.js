@@ -1426,6 +1426,20 @@ ipcMain.handle('tracker:set-auto', async () => {
     return trackerController ? trackerController.setAutoDetect() : null;
 });
 
+ipcMain.handle('tracker:search-local', async (_event, centerPage) => {
+    return trackerController ? trackerController.searchLocalWindow(centerPage) : null;
+});
+
+ipcMain.handle('tracker:prime-bookmark', async (_event, page) => {
+    return trackerController ? trackerController.primeBookmarkPage(page) : null;
+});
+
+ipcMain.handle('tracker:search-quran', async (_event, payload) => {
+    const query = typeof payload === 'string' ? payload : payload?.query;
+    const opts = typeof payload === 'object' && payload ? payload : {};
+    return trackerController ? trackerController.searchQuran(query, opts) : { ok: false, results: [] };
+});
+
 ipcMain.handle('tracker:dismiss-mistake', (_event, mistakeId) => {
     return trackerController ? trackerController.dismissMistake(mistakeId) : false;
 });

@@ -528,6 +528,38 @@ function createTrackerController({
             }))
             : [];
 
+        let prevPagePreview = null;
+        if (p > 1) {
+            const prevPageObj = quranPageLines?.pages?.[p - 2] || null;
+            const prevLines = prevPageObj?.lines || [];
+            const lastLn = prevLines.length > 0 ? prevLines[prevLines.length - 1] : null;
+            const wordItems = (lastLn?.items || []).filter(it => it.e === undefined && !it.m && it.t);
+            const picked = [];
+            for (let i = wordItems.length - 1; i >= 0; i--) {
+                picked.unshift(wordItems[i].t);
+                if (picked.length >= 2 && picked.join(' ').length >= 8) break;
+                if (picked.length >= 3) break;
+            }
+            let surahId = wordItems.length > 0 ? wordItems[wordItems.length - 1].s : null;
+            if (picked.length === 0) {
+                const prevAyahs = quranData.pages[p - 2]?.ayahs || [];
+                const lastAyah = prevAyahs.length > 0 ? prevAyahs[prevAyahs.length - 1] : null;
+                if (lastAyah?.t) {
+                    const toks = String(lastAyah.t).trim().split(/\s+/).filter(Boolean);
+                    picked.push(...toks.slice(-2));
+                    surahId = lastAyah.s;
+                }
+            }
+            const surahMeta = surahId ? quranData.surahs.find(s => s.id === surahId) : null;
+            if (picked.length > 0) {
+                prevPagePreview = {
+                    page: p - 1,
+                    wordsText: picked.join(' '),
+                    surahName: surahMeta ? surahMeta.name : null,
+                };
+            }
+        }
+
         let nextPagePreview = null;
         if (p < 604) {
             const nextPageObj = quranPageLines?.pages?.[p] || null;
@@ -560,6 +592,7 @@ function createTrackerController({
             ayahs: ayahsWithWords,
             mushafLines,
             surahStarts: pageLinesObj?.surahStarts || [],
+            prevPagePreview,
             nextPagePreview,
         };
     };
@@ -603,6 +636,172 @@ function createTrackerController({
         return getSnapshotState();
     };
 
+    const searchLocalWindow = async (centerPage) => {
+        await ensureDataAndEngine();
+        if (!session) session = createSession();
+        const res = session.primeLocalWindow(centerPage, {
+            strict: true,
+            lockToPageStart: false,
+            recentTranscript: lastHeardText,
+        });
+        lastProgressAtMs = Date.now();
+        appendDebugLog('search-local-window', {
+            centerPage,
+            immediateMatch: Boolean(res?.immediateLocalMatch),
+        });
+        emitState();
+        return getSnapshotState();
+    };
+
+    const primeBookmarkPage = async (page) => {
+        await ensureDataAndEngine();
+        if (!session) session = createSession();
+        session.primeLocalWindow(page, {
+            strict: false,
+            lockToPageStart: true,
+        });
+        lastProgressAtMs = Date.now();
+        appendDebugLog('prime-bookmark-page', { page });
+        emitState();
+        return getSnapshotState();
+    };
+
+    const resolveLineOnPage = (pageNum, surahId, ayahNum, wordOrd) => {
+        const pgLines = quranPageLines?.pages?.[pageNum - 1]?.lines || [];
+        let fallbackLine = null;
+        for (const ln of pgLines) {
+            for (const it of (ln.items || [])) {
+                if (it.e !== undefined || it.m) continue;
+                if (it.s === surahId && it.a === ayahNum) {
+                    if (fallbackLine === null) fallbackLine = ln.l;
+                    if (Number(it.w) === Number(wordOrd)) return ln.l;
+                }
+            }
+        }
+        return fallbackLine;
+    };
+
+    const searchQuran = async (rawQuery, { maxResults = 80 } = {}) => {
+        await ensureDataAndEngine();
+        const raw = String(rawQuery || '').trim();
+        if (!raw) return { ok: true, query: '', results: [] };
+
+        const toAsciiDigits = (s) => s.replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+        const ascii = toAsciiDigits(raw).trim();
+        const surahNames = new Map((quranData?.surahs || []).map(s => [s.id, s.name]));
+        const words = wordIndex.words;
+
+        const buildHit = (idx, matchLen, rank = 1) => {
+            const w = words[idx];
+            if (!w) return null;
+            const winStart = Math.max(0, idx - 2);
+            const winEnd = Math.min(words.length, idx + matchLen + 4);
+            const snippetTokens = [];
+            for (let k = winStart; k < winEnd; k++) {
+                snippetTokens.push({
+                    text: words[k].uthmani,
+                    isMatch: k >= idx && k < idx + matchLen,
+                });
+            }
+            return {
+                flatIdx: w.idx,
+                page: w.page,
+                surah: w.surah,
+                surahName: surahNames.get(w.surah) || '',
+                ayah: w.ayah,
+                line: resolveLineOnPage(w.page, w.surah, w.ayah, w.wordIdx),
+                snippetTokens,
+                snippetText: snippetTokens.map(t => t.text).join(' '),
+                rank,
+            };
+        };
+
+        // 1. Direct page number lookup (1..604)
+        if (/^\d{1,3}$/.test(ascii)) {
+            const pNum = Math.trunc(Number(ascii));
+            if (pNum >= 1 && pNum <= 604) {
+                const startIdx = wordIndex.pageStartIdx.get(pNum) ?? 0;
+                const hit = buildHit(startIdx, 1, 0);
+                return { ok: true, query: raw, results: hit ? [hit] : [] };
+            }
+        }
+
+        // 2. Direct surah:ayah reference lookup (e.g. "2:255")
+        const saMatch = /^(\d{1,3})\s*[:：]\s*(\d{1,3})$/.exec(ascii);
+        if (saMatch) {
+            const sId = Number(saMatch[1]);
+            const aId = Number(saMatch[2]);
+            const idx = wordIndex.ayahStartIdx.get(`${sId}:${aId}`);
+            if (idx != null) {
+                const hit = buildHit(idx, 1, 0);
+                return { ok: true, query: raw, results: hit ? [hit] : [] };
+            }
+        }
+
+        const qTokens = ascii
+            .split(/\s+/)
+            .map(tok => trackerEngineMod.normalizeArabicToken(tok))
+            .filter(Boolean);
+        if (qTokens.length === 0) return { ok: true, query: raw, results: [] };
+
+        const qSkels = qTokens.map(t => trackerEngineMod.toPhoneticSkeleton(t));
+        const hits = [];
+        const maxScan = Math.max(maxResults * 3, 180);
+
+        if (qTokens.length === 1) {
+            const q0 = qTokens[0];
+            const s0 = qSkels[0];
+            for (let i = 0; i < words.length; i++) {
+                const w = words[i];
+                let rank = 0;
+                if (w.norm === q0 || (s0 && w.skel === s0)) {
+                    rank = 1;
+                } else if (q0.length >= 2 && (w.norm.startsWith(q0) || w.norm.includes(q0))) {
+                    rank = 2;
+                }
+                if (rank > 0) {
+                    hits.push(buildHit(i, 1, rank));
+                    if (hits.length >= maxScan) break;
+                }
+            }
+        } else {
+            const nToks = qTokens.length;
+            const limit = words.length - nToks;
+            for (let i = 0; i <= limit; i++) {
+                let exactCount = 0;
+                let ok = true;
+                for (let k = 0; k < nToks; k++) {
+                    const w = words[i + k];
+                    const qt = qTokens[k];
+                    const qs = qSkels[k];
+                    if (w.norm === qt) {
+                        exactCount++;
+                    } else if (qs && w.skel === qs) {
+                        exactCount += 0.85;
+                    } else if (k === nToks - 1 && qt.length >= 2 && w.norm.startsWith(qt)) {
+                        exactCount += 0.6;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    const rank = exactCount >= nToks - 0.2 ? 1 : 2;
+                    hits.push(buildHit(i, nToks, rank));
+                    i += Math.max(0, nToks - 1);
+                    if (hits.length >= maxScan) break;
+                }
+            }
+        }
+
+        hits.sort((a, b) => (a.rank - b.rank) || (a.flatIdx - b.flatIdx));
+        return {
+            ok: true,
+            query: raw,
+            results: hits.slice(0, maxResults),
+        };
+    };
+
     const dismissMistake = (mistakeId) => {
         if (!session) return false;
         const ok = session.dismissMistake(mistakeId);
@@ -623,6 +822,9 @@ function createTrackerController({
         setManualPage,
         jumpToWord,
         setAutoDetect,
+        searchLocalWindow,
+        primeBookmarkPage,
+        searchQuran,
         dismissMistake,
     };
 }

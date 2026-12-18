@@ -64,6 +64,23 @@ declare global {
       trackerSetPage?: (page: number) => Promise<any>;
       trackerJumpToWord?: (flatIdx: number) => Promise<any>;
       trackerSetAuto?: () => Promise<any>;
+      trackerSearchLocal?: (centerPage: number) => Promise<any>;
+      trackerPrimeBookmark?: (page: number) => Promise<any>;
+      trackerSearchQuran?: (payload: string | { query: string; maxResults?: number }) => Promise<{
+        ok: boolean;
+        query?: string;
+        results: Array<{
+          flatIdx: number;
+          page: number;
+          surah: number;
+          surahName: string;
+          ayah: number;
+          line: number | null;
+          snippetTokens: Array<{ text: string; isMatch: boolean }>;
+          snippetText: string;
+          rank: number;
+        }>;
+      }>;
       trackerDismissMistake?: (mistakeId: string) => Promise<boolean>;
       trackerOpenReplay?: () => Promise<{ ok: boolean }>;
       trackerOpenInXodo?: (page?: number, opts?: { keepFocus?: boolean }) => Promise<{ ok: boolean; page?: number; error?: string }>;

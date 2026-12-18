@@ -2,12 +2,15 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import {
   Bookmark,
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Eye,
   FileText,
   Loader2,
   MousePointerClick,
+  Search,
   X,
 } from 'lucide-react';
 
@@ -61,6 +64,7 @@ interface TrackerPosition {
   offTrack?: boolean;
   offTrackTargetIdx?: number | null;
   offTrackPage?: number | null;
+  localSearchRange?: { minPage: number; maxPage: number } | null;
 }
 
 interface TrackerTelemetry {
@@ -89,6 +93,18 @@ interface NextPagePreview {
   page: number;
   wordsText: string;
   surahName?: string | null;
+}
+
+interface QuranSearchHit {
+  flatIdx: number;
+  page: number;
+  surah: number;
+  surahName: string;
+  ayah: number;
+  line: number | null;
+  snippetTokens: Array<{ text: string; isMatch: boolean }>;
+  snippetText: string;
+  rank: number;
 }
 
 interface PdfPageData {
@@ -221,6 +237,7 @@ export default function TrackerMushafView() {
   const [boxHeight, setBoxHeight] = useState<number>(() => Math.max(400, (window.innerHeight || 1265) - 130));
   const [fontLoadedTick, setFontLoadedTick] = useState<number>(0);
   const [lineLayouts, setLineLayouts] = useState<Record<number, LineLayoutInfo>>({});
+  const [prevPagePreview, setPrevPagePreview] = useState<NextPagePreview | null>(null);
   const [nextPagePreview, setNextPagePreview] = useState<NextPagePreview | null>(null);
   const [viewMode, setViewMode] = useState<'pdf' | 'digital'>('pdf');
   const [pdfPageData, setPdfPageData] = useState<PdfPageData | null>(null);
@@ -229,6 +246,11 @@ export default function TrackerMushafView() {
   const [showBookmarksSidebar, setShowBookmarksSidebar] = useState<boolean>(false);
   const [bookmarksLoading, setBookmarksLoading] = useState<boolean>(false);
   const [bookmarks, setBookmarks] = useState<PdfBookmarkItem[]>([]);
+  const [showSearchBar, setShowSearchBar] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchLoading, setSearchLoading] = useState<boolean>(false);
+  const [searchResults, setSearchResults] = useState<QuranSearchHit[]>([]);
+  const [activeSearchIdx, setActiveSearchIdx] = useState<number>(-1);
   const [bandRect, setBandRect] = useState<{ top: number; height: number; visible: boolean }>({
     top: 0,
     height: 28,
@@ -237,6 +259,11 @@ export default function TrackerMushafView() {
 
   const linesContainerRef = useRef<HTMLDivElement | null>(null);
   const pdfContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchSeqRef = useRef<number>(0);
+  const redPressTimerRef = useRef<number | null>(null);
+  const redPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const redLongPressFiredRef = useRef<boolean>(false);
   const pdfCacheRef = useRef<Map<string, PdfPageData>>(new Map());
   const pdfReqSeqRef = useRef<number>(0);
   const activePdfSourceRef = useRef<string>('');
@@ -280,6 +307,7 @@ export default function TrackerMushafView() {
       setPageAyahs(res?.ayahs || []);
       setMushafLines(Array.isArray(res?.mushafLines) ? res.mushafLines : []);
       setSurahStarts(Array.isArray(res?.surahStarts) ? res.surahStarts : []);
+      setPrevPagePreview(res?.prevPagePreview || null);
       setNextPagePreview(res?.nextPagePreview || null);
     } catch { /* ignore */ }
   }, []);
@@ -296,22 +324,42 @@ export default function TrackerMushafView() {
     }
   }, [loadPage]);
 
-  const peekPage = useCallback((pageNum: number) => {
+  const peekPage = useCallback((pageNum: number, opts?: { persistent?: boolean }) => {
     const p = Math.max(1, Math.min(604, Math.trunc(Number(pageNum) || 1)));
-    manualPeekUntilRef.current = Date.now() + PEEK_DURATION_MS;
+    const persistent = Boolean(opts?.persistent);
+    manualPeekUntilRef.current = persistent ? Number.MAX_SAFE_INTEGER : (Date.now() + PEEK_DURATION_MS);
     setIsPeeking(true);
     if (peekTimerRef.current !== null) {
       window.clearTimeout(peekTimerRef.current);
+      peekTimerRef.current = null;
     }
     void loadPage(p);
-    peekTimerRef.current = window.setTimeout(() => {
-      peekTimerRef.current = null;
-      manualPeekUntilRef.current = 0;
-      setIsPeeking(false);
-      if (latestTrackedPageRef.current && latestTrackedPageRef.current !== loadedPageRef.current) {
-        void loadPage(latestTrackedPageRef.current);
-      }
-    }, PEEK_DURATION_MS);
+    if (!persistent) {
+      peekTimerRef.current = window.setTimeout(() => {
+        peekTimerRef.current = null;
+        manualPeekUntilRef.current = 0;
+        setIsPeeking(false);
+        if (latestTrackedPageRef.current && latestTrackedPageRef.current !== loadedPageRef.current) {
+          void loadPage(latestTrackedPageRef.current);
+        }
+      }, PEEK_DURATION_MS);
+    }
+  }, [loadPage]);
+
+  const closeSearchBar = useCallback(() => {
+    setShowSearchBar(false);
+    if (manualPeekUntilRef.current === Number.MAX_SAFE_INTEGER) {
+      manualPeekUntilRef.current = Date.now() + PEEK_DURATION_MS;
+      if (peekTimerRef.current !== null) window.clearTimeout(peekTimerRef.current);
+      peekTimerRef.current = window.setTimeout(() => {
+        peekTimerRef.current = null;
+        manualPeekUntilRef.current = 0;
+        setIsPeeking(false);
+        if (latestTrackedPageRef.current && latestTrackedPageRef.current !== loadedPageRef.current) {
+          void loadPage(latestTrackedPageRef.current);
+        }
+      }, PEEK_DURATION_MS);
+    }
   }, [loadPage]);
 
   useEffect(() => {
@@ -406,9 +454,30 @@ export default function TrackerMushafView() {
     }
   }, [isClickThrough]);
 
-  // Numpad 0..9 transparency control + Ctrl+C to jump Xodo to current page when focused
+  // Numpad 0..9 transparency control + Ctrl+C to Xodo + Ctrl+F Xodo-style search + A Bookmarks
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyF') {
+        e.preventDefault();
+        setShowBookmarksSidebar(false);
+        setShowSearchBar(true);
+        window.setTimeout(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        }, 0);
+        return;
+      }
+
+      if (e.code === 'Escape') {
+        if (showSearchBar) {
+          e.preventDefault();
+          closeSearchBar();
+          return;
+        }
+        setShowBookmarksSidebar(false);
+        return;
+      }
+
       const el = document.activeElement as HTMLElement | null;
       const tag = el?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) {
@@ -425,12 +494,8 @@ export default function TrackerMushafView() {
 
       if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyA') {
         e.preventDefault();
+        setShowSearchBar(false);
         setShowBookmarksSidebar(prev => !prev);
-        return;
-      }
-
-      if (e.code === 'Escape') {
-        setShowBookmarksSidebar(false);
         return;
       }
 
@@ -451,7 +516,56 @@ export default function TrackerMushafView() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [showToast]);
+  }, [showToast, showSearchBar, closeSearchBar]);
+
+  const navigateToSearchHit = useCallback((idx: number, hits: QuranSearchHit[] = searchResults) => {
+    if (!Array.isArray(hits) || hits.length === 0) return;
+    const wrapped = ((idx % hits.length) + hits.length) % hits.length;
+    const hit = hits[wrapped];
+    setActiveSearchIdx(wrapped);
+    if (hit?.page) {
+      peekPage(hit.page, { persistent: true });
+    }
+  }, [searchResults, peekPage]);
+
+  useEffect(() => {
+    if (!showSearchBar) return;
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchLoading(false);
+      setSearchResults([]);
+      setActiveSearchIdx(-1);
+      return;
+    }
+    const seq = ++searchSeqRef.current;
+    setSearchLoading(true);
+    const timer = window.setTimeout(() => {
+      const api = window.correctorAPI;
+      if (!api?.trackerSearchQuran) {
+        if (searchSeqRef.current === seq) setSearchLoading(false);
+        return;
+      }
+      void api.trackerSearchQuran({ query: q, maxResults: 80 })
+        .then((res) => {
+          if (searchSeqRef.current !== seq) return;
+          const hits = Array.isArray(res?.results) ? res.results : [];
+          setSearchResults(hits);
+          if (hits.length > 0) {
+            setActiveSearchIdx(0);
+            if (hits[0]?.page) peekPage(hits[0].page, { persistent: true });
+          } else {
+            setActiveSearchIdx(-1);
+          }
+        })
+        .catch(() => {
+          if (searchSeqRef.current === seq) setSearchResults([]);
+        })
+        .finally(() => {
+          if (searchSeqRef.current === seq) setSearchLoading(false);
+        });
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [showSearchBar, searchQuery, peekPage]);
 
   // Track inner lines container width AND height cleanly so all 15 lines always fit without clipping Line 1
   const studentPdfPath = trackerState?.student?.sourcePdfPath || '';
@@ -762,6 +876,46 @@ export default function TrackerMushafView() {
     showToast('إعادة التتبع التلقائي', 950);
   }, [cancelPeek, showToast]);
 
+  const triggerLocalSearch = useCallback(() => {
+    const center = displayedPage || pos?.page || 1;
+    const minP = Math.max(1, center - 1);
+    const maxP = Math.min(604, center + 1);
+    cancelPeek(false);
+    void window.correctorAPI?.trackerSearchLocal?.(center);
+    showToast(`بحث قريب ص ${toHindiDigits(minP)}–${toHindiDigits(maxP)}`, 1200);
+  }, [displayedPage, pos?.page, cancelPeek, showToast]);
+
+  const cancelRedLongPress = useCallback(() => {
+    if (redPressTimerRef.current !== null) {
+      window.clearTimeout(redPressTimerRef.current);
+      redPressTimerRef.current = null;
+    }
+    redPressStartRef.current = null;
+  }, []);
+
+  const startRedLongPress = useCallback((clientX: number, clientY: number) => {
+    if (!isOffTrack) return;
+    cancelRedLongPress();
+    redLongPressFiredRef.current = false;
+    redPressStartRef.current = { x: clientX, y: clientY };
+    redPressTimerRef.current = window.setTimeout(() => {
+      redPressTimerRef.current = null;
+      redPressStartRef.current = null;
+      redLongPressFiredRef.current = true;
+      triggerLocalSearch();
+    }, 380);
+  }, [isOffTrack, cancelRedLongPress, triggerLocalSearch]);
+
+  const moveRedLongPress = useCallback((clientX: number, clientY: number) => {
+    const start = redPressStartRef.current;
+    if (!start) return;
+    if (Math.hypot(clientX - start.x, clientY - start.y) > 10) {
+      cancelRedLongPress();
+    }
+  }, [cancelRedLongPress]);
+
+  useEffect(() => cancelRedLongPress, [cancelRedLongPress]);
+
   // Map active cursor word -> entire active line number so transition glides line-by-line
   const activeLineNumber = useMemo(() => {
     if (!isLocked || isPeeking || !pos || pos.page !== displayedPage || mushafLines.length === 0) {
@@ -840,6 +994,11 @@ export default function TrackerMushafView() {
   }, [isPdfDisplayActive, pdfPageData, pdfImgRect, isLocked, isPeeking, pos, displayedPage, activeLineNumber, pageOpacity]);
 
   const handlePdfStageClick = useCallback((ev: React.MouseEvent<HTMLDivElement>) => {
+    if (redLongPressFiredRef.current) {
+      redLongPressFiredRef.current = false;
+      ev.stopPropagation();
+      return;
+    }
     if (!pdfImgRect || !pdfPageData) return;
     const rect = ev.currentTarget.getBoundingClientRect();
     const clickX = ev.clientX - rect.left;
@@ -959,6 +1118,25 @@ export default function TrackerMushafView() {
     window.addEventListener('pointercancel', onUp);
   }, []);
 
+  const activeSearchHit = useMemo(() => {
+    if (!showSearchBar || activeSearchIdx < 0 || activeSearchIdx >= searchResults.length) return null;
+    const hit = searchResults[activeSearchIdx];
+    return hit && hit.page === displayedPage ? hit : null;
+  }, [showSearchBar, activeSearchIdx, searchResults, displayedPage]);
+
+  const pdfSearchHighlightBand = useMemo(() => {
+    if (!isPdfDisplayActive || !pdfPageData || !pdfImgRect || !activeSearchHit || !activeSearchHit.line) {
+      return null;
+    }
+    return computePdfLineBand(
+      pdfPageData.layoutKind,
+      displayedPage,
+      activeSearchHit.line,
+      pdfImgRect.height,
+      1.35
+    );
+  }, [isPdfDisplayActive, pdfPageData, pdfImgRect, activeSearchHit, displayedPage]);
+
   const statusDotClass = isOffTrack
     ? 'bg-rose-600 shadow-[0_0_10px_rgba(225,29,72,0.85)]'
     : isResyncing
@@ -1040,10 +1218,29 @@ export default function TrackerMushafView() {
             <div className="flex items-center justify-start gap-1.5 min-w-0">
               <button
                 type="button"
-                onClick={canAcceptOffTrackJump ? acceptOffTrackJump : triggerAutoDetect}
+                onPointerDown={(e) => {
+                  if (e.button === 0 && isOffTrack) {
+                    startRedLongPress(e.clientX, e.clientY);
+                  }
+                }}
+                onPointerMove={(e) => moveRedLongPress(e.clientX, e.clientY)}
+                onPointerUp={cancelRedLongPress}
+                onPointerCancel={cancelRedLongPress}
+                onClick={(e) => {
+                  if (redLongPressFiredRef.current) {
+                    redLongPressFiredRef.current = false;
+                    e.stopPropagation();
+                    return;
+                  }
+                  if (canAcceptOffTrackJump) {
+                    acceptOffTrackJump();
+                  } else {
+                    triggerAutoDetect();
+                  }
+                }}
                 title={
-                  canAcceptOffTrackJump
-                    ? (lastHeardHint ? `اضغط للانتقال إلى موضع الطالب\n${lastHeardHint}` : 'اضغط للانتقال إلى موضع الطالب')
+                  isOffTrack
+                    ? `ضغطة: الانتقال إلى موضع الطالب • ضغطة مطوّلة: بحث قريب ص ${toHindiDigits(Math.max(1, displayedPage - 1))}–${toHindiDigits(Math.min(604, displayedPage + 1))}${lastHeardHint ? `\n${lastHeardHint}` : ''}`
                     : (lastHeardHint ? `انقر لإعادة التتبع التلقائي\n${lastHeardHint}` : 'انقر لإعادة التتبع التلقائي')
                 }
                 className="hud-no-drag flex items-center gap-1.5 shrink-0 cursor-pointer group"
@@ -1060,27 +1257,32 @@ export default function TrackerMushafView() {
                     {offTrackPageNum ? `خارج المسار — ص ${toHindiDigits(offTrackPageNum)}` : 'خارج المسار'}
                   </span>
                 )}
-                {!isLoadingModel && !isOffTrack && isReady && isPeeking && (
+                {!isLoadingModel && !isOffTrack && isReady && pos?.localSearchRange && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 group-hover:bg-amber-500/30 text-[#7C5613] border border-amber-600/35 animate-pulse shrink-0 whitespace-nowrap transition-colors">
+                    {`بحث قريب ص ${toHindiDigits(pos.localSearchRange.minPage)}–${toHindiDigits(pos.localSearchRange.maxPage)}`}
+                  </span>
+                )}
+                {!isLoadingModel && !isOffTrack && isReady && !pos?.localSearchRange && isPeeking && (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 group-hover:bg-amber-500/30 text-[#7C5613] border border-amber-600/30 shrink-0 whitespace-nowrap transition-colors">
                     تصفح
                   </span>
                 )}
-                {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && isResyncing && (
+                {!isLoadingModel && !isOffTrack && isReady && !pos?.localSearchRange && !isPeeking && isLocked && activeLineNumber !== null && isResyncing && (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 group-hover:bg-amber-500/30 text-[#7C5613] border border-amber-600/35 animate-pulse shrink-0 whitespace-nowrap transition-colors">
                     يعيد المزامنة...
                   </span>
                 )}
-                {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && waitingForSpeech && (
+                {!isLoadingModel && !isOffTrack && isReady && !pos?.localSearchRange && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && waitingForSpeech && (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 group-hover:bg-amber-500/25 text-[#7C5613] border border-amber-600/25 shrink-0 whitespace-nowrap transition-colors">
                     بانتظار الصوت
                   </span>
                 )}
-                {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && !waitingForSpeech && (
+                {!isLoadingModel && !isOffTrack && isReady && !pos?.localSearchRange && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && !waitingForSpeech && (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 group-hover:bg-emerald-700/25 text-emerald-900 border border-emerald-700/30 shrink-0 transition-colors">
                     يتتبع
                   </span>
                 )}
-                {!isLoadingModel && !isOffTrack && isReady && !isPeeking && (!isLocked || activeLineNumber === null) && (
+                {!isLoadingModel && !isOffTrack && isReady && !pos?.localSearchRange && !isPeeking && (!isLocked || activeLineNumber === null) && (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 group-hover:bg-emerald-700/25 text-emerald-900 border border-emerald-700/30 animate-pulse shrink-0 whitespace-nowrap transition-colors">
                     جاري الاستماع...
                   </span>
@@ -1178,6 +1380,119 @@ export default function TrackerMushafView() {
 
           {/* Authentic Student PDF Mushaf (with highlights/boxes/notes) OR 15-Line Digital Uthmani Mushaf */}
           <div dir="rtl" className={`${dragRegionClass} relative flex-1 min-h-0 ${isPdfDisplayActive ? 'px-1.5 py-1' : 'px-2.5 py-2'} flex flex-col`}>
+            {/* Xodo-Style Search Bar & Results Drawer (toggle via Ctrl+F) */}
+            {showSearchBar && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="hud-no-drag absolute top-1.5 left-4 z-30 w-[min(370px,calc(100%-32px))] rounded-xl bg-[#FAF1DA]/96 backdrop-blur-md border border-[#B89452]/70 shadow-2xl overflow-hidden flex flex-col"
+              >
+                <div className="px-2.5 py-1.5 bg-[#EFE2C1]/95 flex items-center gap-1.5">
+                  <Search size={14} className="text-[#8A6520] shrink-0" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (searchResults.length > 0) {
+                          navigateToSearchHit(e.shiftKey ? activeSearchIdx - 1 : activeSearchIdx + 1);
+                        }
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        closeSearchBar();
+                      }
+                    }}
+                    placeholder="ابحث عن آية أو كلمة أو رقم صفحة..."
+                    className="flex-1 min-w-0 bg-[#FDF9EE]/90 border border-[#B89452]/45 rounded-lg px-2 py-1 text-xs font-medium text-[#1B150E] placeholder:text-[#8A6520]/60 focus:outline-none focus:border-[#8A6520]"
+                  />
+                  {searchLoading ? (
+                    <Loader2 size={13} className="animate-spin text-[#8A6520] shrink-0" />
+                  ) : searchQuery.trim() ? (
+                    <span
+                      style={{ fontFamily: DIGITS_FONT_FAMILY }}
+                      className="text-[11px] font-bold text-[#5C4520] tabular-nums px-1 shrink-0"
+                    >
+                      {searchResults.length > 0 ? `${activeSearchIdx + 1} / ${searchResults.length}` : '0'}
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={searchResults.length === 0}
+                    onClick={() => navigateToSearchHit(activeSearchIdx - 1)}
+                    title="النتيجة السابقة (Shift+Enter)"
+                    className="p-1 rounded-md hover:bg-[#B89452]/20 disabled:opacity-35 text-[#5C4520] transition-colors shrink-0"
+                  >
+                    <ChevronUp size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={searchResults.length === 0}
+                    onClick={() => navigateToSearchHit(activeSearchIdx + 1)}
+                    title="النتيجة التالية (Enter)"
+                    className="p-1 rounded-md hover:bg-[#B89452]/20 disabled:opacity-35 text-[#5C4520] transition-colors shrink-0"
+                  >
+                    <ChevronDown size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeSearchBar}
+                    title="إغلاق (Esc)"
+                    className="p-1 rounded-md hover:bg-[#B89452]/20 text-[#5C4520] hover:text-[#1B150E] transition-colors shrink-0"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+
+                {searchQuery.trim() && !searchLoading && (
+                  <div className="max-h-56 overflow-y-auto hud-scroll border-t border-[#B89452]/35 divide-y divide-[#B89452]/15">
+                    {searchResults.length === 0 ? (
+                      <div className="py-4 px-3 text-center text-xs text-[#6B4A14]">
+                        لا توجد نتائج مطابقة
+                      </div>
+                    ) : (
+                      searchResults.map((hit, idx) => {
+                        const isSelected = idx === activeSearchIdx;
+                        return (
+                          <button
+                            key={`qh_${hit.flatIdx}_${idx}`}
+                            type="button"
+                            onClick={() => navigateToSearchHit(idx)}
+                            className={`w-full text-right px-3 py-1.5 flex items-center justify-between gap-2 transition-colors ${
+                              isSelected
+                                ? 'bg-amber-500/20 text-[#1B150E]'
+                                : 'hover:bg-[#EFE2C1]/70 text-[#2F1E06]'
+                            }`}
+                          >
+                            <span
+                              style={{ fontFamily: MUSHAF_FONT_FAMILY }}
+                              className="text-sm leading-snug truncate flex-1 min-w-0"
+                            >
+                              {hit.snippetTokens.map((tok, tIdx) => (
+                                <span
+                                  key={`qt_${idx}_${tIdx}`}
+                                  className={tok.isMatch ? 'bg-amber-300/70 rounded px-0.5 font-bold text-[#1B150E]' : undefined}
+                                >
+                                  {formatUthmaniForKfgqpc(tok.text)}{' '}
+                                </span>
+                              ))}
+                            </span>
+                            <span
+                              style={{ fontFamily: DIGITS_FONT_FAMILY }}
+                              className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#B89452]/18 text-[#5C4520] tabular-nums whitespace-nowrap"
+                            >
+                              {`${hit.surahName} (${hit.ayah}) • ص ${hit.page}`}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Xodo-Style Bookmarks Sidebar Drawer (toggle via 'A' key) */}
             {showBookmarksSidebar && (
               <div
@@ -1233,8 +1548,10 @@ export default function TrackerMushafView() {
                             if (!bm.stdPage) return;
                             cancelPeek(false);
                             setShowBookmarksSidebar(false);
-                            void window.correctorAPI?.trackerSetPage?.(bm.stdPage);
-                            showToast(`الانتقال إلى ص ${bm.stdPage}`, 1000);
+                            void window.correctorAPI?.trackerPrimeBookmark?.(bm.stdPage);
+                            const minP = Math.max(1, bm.stdPage - 1);
+                            const maxP = Math.min(604, bm.stdPage + 1);
+                            showToast(`علامة ص ${toHindiDigits(bm.stdPage)} (نطاق ${toHindiDigits(minP)}–${toHindiDigits(maxP)})`, 1200);
                           }}
                           style={{ paddingRight: `${10 + Math.min(3, bm.depth) * 12}px` }}
                           className={`w-full text-right rounded-lg px-2.5 min-h-[28px] py-1.5 flex items-center justify-between gap-2 transition-colors ${
@@ -1300,8 +1617,23 @@ export default function TrackerMushafView() {
                   >
                     {pdfImgRect && (
                       <div
+                        onPointerDown={(ev) => {
+                          if (ev.button !== 0 || !isOffTrack || !pdfBand.visible) return;
+                          const rect = ev.currentTarget.getBoundingClientRect();
+                          const clickY = ev.clientY - rect.top;
+                          if (clickY >= pdfBand.bandTop && clickY <= pdfBand.bandTop + pdfBand.bandHeight) {
+                            startRedLongPress(ev.clientX, ev.clientY);
+                          }
+                        }}
+                        onPointerMove={(ev) => moveRedLongPress(ev.clientX, ev.clientY)}
+                        onPointerUp={cancelRedLongPress}
+                        onPointerCancel={cancelRedLongPress}
                         onClick={handlePdfStageClick}
-                        title={isOffTrack && canAcceptOffTrackJump ? 'انقر داخل الشريط للانتقال لموضع الطالب' : 'انقر على أي كلمة لتوجيه التتبع إليها'}
+                        title={
+                          isOffTrack
+                            ? 'ضغطة: الانتقال لموضع الطالب • ضغطة مطوّلة: بحث قريب (صفحة سابقة وتالية)'
+                            : 'انقر على أي كلمة لتوجيه التتبع إليها'
+                        }
                         style={{
                           left: `${pdfImgRect.left}px`,
                           top: `${pdfImgRect.top}px`,
@@ -1377,6 +1709,24 @@ export default function TrackerMushafView() {
                           }}
                           className="pointer-events-none absolute inset-x-0 top-0"
                         />
+                        {/* Ctrl+F Xodo Search Hit Highlight on PDF Line */}
+                        {pdfSearchHighlightBand && (
+                          <div
+                            aria-hidden
+                            style={{
+                              transform: `translate3d(0, ${pdfSearchHighlightBand.bandTop}px, 0)`,
+                              height: `${pdfSearchHighlightBand.bandHeight}px`,
+                              mixBlendMode: 'multiply',
+                              maskImage:
+                                'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.6) 6%, rgba(0,0,0,1) 14%, rgba(0,0,0,1) 86%, rgba(0,0,0,0.6) 94%, rgba(0,0,0,0) 100%)',
+                              WebkitMaskImage:
+                                'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.6) 6%, rgba(0,0,0,1) 14%, rgba(0,0,0,1) 86%, rgba(0,0,0,0.6) 94%, rgba(0,0,0,0) 100%)',
+                              background:
+                                'linear-gradient(180deg, rgba(253,224,71,0) 0%, rgba(253,224,71,0.55) 22%, rgba(250,204,21,0.75) 50%, rgba(253,224,71,0.55) 78%, rgba(253,224,71,0) 100%)',
+                            }}
+                            className="pointer-events-none absolute inset-x-0 top-0"
+                          />
+                        )}
                       </div>
                     )}
                   </div>
@@ -1390,7 +1740,22 @@ export default function TrackerMushafView() {
                     {/* Smooth 3-Line 4-Sided Feathered Spotlight (top/bottom + left/right Gaussian fade) */}
                     <div
                       aria-hidden
-                      onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
+                      onPointerDown={(ev) => {
+                        if (ev.button === 0 && isOffTrack) {
+                          startRedLongPress(ev.clientX, ev.clientY);
+                        }
+                      }}
+                      onPointerMove={(ev) => moveRedLongPress(ev.clientX, ev.clientY)}
+                      onPointerUp={cancelRedLongPress}
+                      onPointerCancel={cancelRedLongPress}
+                      onClick={(ev) => {
+                        if (redLongPressFiredRef.current) {
+                          redLongPressFiredRef.current = false;
+                          ev.stopPropagation();
+                          return;
+                        }
+                        if (canAcceptOffTrackJump) acceptOffTrackJump();
+                      }}
                       style={{
                         transform: `translate3d(0, ${bandRect.top}px, 0)`,
                         height: `${bandRect.height}px`,
@@ -1463,11 +1828,32 @@ export default function TrackerMushafView() {
                             ref={(el) => {
                               lineRowRefs.current[ln.l] = el;
                             }}
-                            onClick={isActiveLine && canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
-                            title={isActiveLine && canAcceptOffTrackJump ? 'انقر للانتقال للمكان الجديد' : undefined}
+                            onPointerDown={(ev) => {
+                              if (ev.button === 0 && isActiveLine && isOffTrack) {
+                                startRedLongPress(ev.clientX, ev.clientY);
+                              }
+                            }}
+                            onPointerMove={(ev) => moveRedLongPress(ev.clientX, ev.clientY)}
+                            onPointerUp={cancelRedLongPress}
+                            onPointerCancel={cancelRedLongPress}
+                            onClick={(ev) => {
+                              if (redLongPressFiredRef.current) {
+                                redLongPressFiredRef.current = false;
+                                ev.stopPropagation();
+                                return;
+                              }
+                              if (isActiveLine && canAcceptOffTrackJump) acceptOffTrackJump();
+                            }}
+                            title={
+                              isActiveLine && isOffTrack
+                                ? 'ضغطة: الانتقال للمكان الجديد • ضغطة مطوّلة: بحث قريب'
+                                : undefined
+                            }
                             className={`mushaf-line-crisp relative z-10 w-full px-1.5 flex items-baseline flex-nowrap whitespace-nowrap leading-[1.48] ${
                               isCentered ? 'justify-center gap-[0.34em]' : 'justify-between gap-[0.08em]'
-                            } ${isActiveLine && canAcceptOffTrackJump ? 'cursor-pointer' : ''}`}
+                            } ${isActiveLine && canAcceptOffTrackJump ? 'cursor-pointer' : ''} ${
+                              activeSearchHit && activeSearchHit.line === ln.l ? 'bg-amber-300/45 rounded-lg' : ''
+                            }`}
                             style={{
                               fontFamily: MUSHAF_FONT_FAMILY,
                               fontSize: `${info.fontSize}px`,
@@ -1507,6 +1893,11 @@ export default function TrackerMushafView() {
                                 <span
                                   key={`w_${ln.l}_${flatIdx}_${idx}`}
                                   onClick={(ev) => {
+                                    if (redLongPressFiredRef.current) {
+                                      redLongPressFiredRef.current = false;
+                                      ev.stopPropagation();
+                                      return;
+                                    }
                                     if (isActiveLine && canAcceptOffTrackJump) {
                                       ev.stopPropagation();
                                       acceptOffTrackJump();
@@ -1555,6 +1946,21 @@ export default function TrackerMushafView() {
               isClickThrough ? 'cursor-default' : 'cursor-grab'
             } relative hover:!opacity-100 shrink-0 h-10 px-3 bg-[#EFE2C1]/92 border-t border-[#B89452]/45 flex items-center justify-center gap-3`}
           >
+            {displayedPage > 1 && prevPagePreview && (
+              <div
+                style={{
+                  fontFamily: MUSHAF_FONT_FAMILY,
+                  opacity: 0.8,
+                  transition: 'opacity 300ms ease',
+                }}
+                title={`آخر الصفحة ${prevPagePreview.page}${prevPagePreview.surahName ? ` — سورة ${prevPagePreview.surahName}` : ''}`}
+                className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 max-w-[min(28vw,195px)] truncate text-[17px] leading-none text-[#2B1B06] select-none flex items-center gap-1.5"
+              >
+                <span className="text-[#8A6520] text-[12px] font-sans">→</span>
+                <span>{formatUthmaniForKfgqpc(prevPagePreview.wordsText)}</span>
+              </div>
+            )}
+
             {displayedPage < 604 && nextPagePreview && (
               <div
                 style={{
@@ -1563,7 +1969,7 @@ export default function TrackerMushafView() {
                   transition: 'opacity 300ms ease',
                 }}
                 title={`أول الصفحة ${nextPagePreview.page}${nextPagePreview.surahName ? ` — سورة ${nextPagePreview.surahName}` : ''}`}
-                className="pointer-events-none absolute left-8 top-1/2 -translate-y-1/2 max-w-[210px] truncate text-[17px] leading-none text-[#2B1B06] select-none flex items-center gap-1.5"
+                className="pointer-events-none absolute left-8 top-1/2 -translate-y-1/2 max-w-[min(28vw,195px)] truncate text-[17px] leading-none text-[#2B1B06] select-none flex items-center gap-1.5"
               >
                 <span>{formatUthmaniForKfgqpc(nextPagePreview.wordsText)}</span>
                 <span className="text-[#8A6520] text-[12px] font-sans">←</span>

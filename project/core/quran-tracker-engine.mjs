@@ -596,6 +596,7 @@ export class QuranTrackerSession {
         this.offTrackTargetIdx = null;
         this.autoLockCandidate = null;
         this.remoteVotes = [];
+        this.localWindowMode = null;
 
         if (Number.isInteger(opts.startSurah) && this.index.surahStartIdx.has(opts.startSurah)) {
             this.hintSurah = opts.startSurah;
@@ -627,6 +628,7 @@ export class QuranTrackerSession {
         this.offTrackTargetIdx = null;
         this.autoLockCandidate = null;
         this.remoteVotes = [];
+        this.localWindowMode = null;
         return this.getPositionState();
     }
 
@@ -663,7 +665,78 @@ export class QuranTrackerSession {
         this.offTrackTargetIdx = null;
         this.autoLockCandidate = null;
         this.remoteVotes = [];
+        this.localWindowMode = null;
         return this.getPositionState();
+    }
+
+    _applyAutoLock(targetIdx, nowMs) {
+        this.cursorIdx = targetIdx;
+        this.confirmedCursorIdx = targetIdx;
+        this.locked = true;
+        this.seenStrongWordsSet.add(this.cursorIdx);
+        this.autoLockCandidate = null;
+        this.localWindowMode = null;
+        this.pendingMismatch = null;
+        this.lastMatchedAtMs = nowMs;
+        this.lastRealMatchAtMs = nowMs;
+        this.lastGlideAtMs = nowMs;
+        this.glideCarryWords = 0;
+        this.unmatchedStreak = 0;
+        this.offTrack = false;
+        this.offTrackPendingAt = 0;
+        this.offTrackTargetIdx = null;
+        this.remoteVotes = [];
+        const locWord = this.index.words[this.cursorIdx];
+        if (locWord) {
+            this.hintPage = locWord.page;
+            this.hintSurah = locWord.surah;
+        }
+        return this.getPositionState();
+    }
+
+    primeLocalWindow(centerPage, { strict = false, lockToPageStart = true, recentTranscript = '' } = {}) {
+        const p = Math.max(1, Math.min(604, Math.trunc(Number(centerPage) || 1)));
+        const minPage = Math.max(1, p - 1);
+        const maxPage = Math.min(604, p + 1);
+
+        if (lockToPageStart && this.index.pageStartIdx.has(p)) {
+            this.hintPage = p;
+            this.jumpToWordIdx(this.index.pageStartIdx.get(p), true, false);
+            this.localWindowMode = { minPage, maxPage, centerPage: p, strict: Boolean(strict) };
+            return { state: this.getPositionState(), matched: false };
+        }
+
+        this.locked = false;
+        this.explicitWordLock = false;
+        this.confirmedCursorIdx = this.cursorIdx;
+        this.pendingMismatch = null;
+        this.pendingSkip = null;
+        this.seenStrongWordsSet.clear();
+        this.lastMatchedAtMs = 0;
+        this.lastRealMatchAtMs = 0;
+        this.lastGlideAtMs = 0;
+        this.glideCarryWords = 0;
+        this.unmatchedStreak = 0;
+        this.offTrack = false;
+        this.offTrackPendingAt = 0;
+        this.offTrackTargetIdx = null;
+        this.autoLockCandidate = null;
+        this.remoteVotes = [];
+        this.hintPage = p;
+        this.localWindowMode = { minPage, maxPage, centerPage: p, strict: Boolean(strict) };
+
+        if (recentTranscript) {
+            const spokenTokens = stripNonVersePreamble(expandSpokenTokens(recentTranscript));
+            if (spokenTokens.length >= 3) {
+                const located = this._locateWithinPages(spokenTokens, minPage, maxPage, p);
+                if (located && located.matchedCount >= 3 && (!located.ambiguous || located.matchedCount >= 4)) {
+                    const state = this._applyAutoLock(located.endFlatIdx, Date.now());
+                    return { state, matched: true, immediateLocalMatch: true };
+                }
+            }
+        }
+
+        return { state: this.getPositionState(), matched: false };
     }
 
     prepareResume() {
@@ -720,6 +793,9 @@ export class QuranTrackerSession {
             offTrack: Boolean(this.offTrack),
             offTrackTargetIdx: this.offTrack ? this.offTrackTargetIdx : null,
             offTrackPage: offWord ? offWord.page : null,
+            localSearchRange: this.localWindowMode?.strict
+                ? { minPage: this.localWindowMode.minPage, maxPage: this.localWindowMode.maxPage }
+                : null,
             mistakes: this.getActiveMistakes(),
         };
     }
@@ -747,6 +823,84 @@ export class QuranTrackerSession {
         };
         this.mistakes.push(entry);
         return entry;
+    }
+
+    _locateWithinPages(spokenTokens, minPage, maxPage, centerPage = null) {
+        if (!Array.isArray(spokenTokens) || spokenTokens.length < 2) return null;
+        const words = this.index.words;
+        if (words.length === 0) return null;
+
+        const loPage = Math.max(1, Math.trunc(minPage || 1));
+        const hiPage = Math.min(604, Math.trunc(maxPage || loPage));
+        const rangeStart = this.index.pageStartIdx.get(loPage) ?? 0;
+        const nextPageStart = this.index.pageStartIdx.get(hiPage + 1);
+        const rangeEnd = nextPageStart != null ? Math.min(words.length, nextPageStart) : words.length;
+        if (rangeEnd <= rangeStart) return null;
+
+        const allowSoft = this.trackingOnly;
+        const candidateStarts = new Set();
+        for (let i = rangeStart; i < rangeEnd; i++) {
+            const w = words[i];
+            for (let t = 0; t < spokenTokens.length; t++) {
+                if (tokensMatch(spokenTokens[t], w, allowSoft) > 0) {
+                    candidateStarts.add(Math.max(rangeStart, i - t - 1));
+                }
+            }
+        }
+        if (candidateStarts.size === 0 && spokenTokens.length >= 3) {
+            for (let i = rangeStart; i < rangeEnd; i += 4) {
+                candidateStarts.add(i);
+            }
+        }
+        if (candidateStarts.size === 0) return null;
+
+        const scored = [];
+        const evaluated = new Set();
+        for (const startPos of candidateStarts) {
+            if (evaluated.has(startPos)) continue;
+            evaluated.add(startPos);
+
+            const lo = Math.max(rangeStart, startPos - 2);
+            const hi = Math.min(rangeEnd, startPos + spokenTokens.length + 7);
+            if (hi <= lo) continue;
+            const slice = words.slice(lo, hi);
+            const aln = alignWindow(spokenTokens, slice, { allowSoft });
+            const matchedCount = aln.ops.filter(o => o.type === 'match').length;
+            if (matchedCount < 3) continue;
+
+            const ratio = matchedCount / spokenTokens.length;
+            if (ratio < 0.45 && matchedCount < 4) continue;
+
+            const endFlatIdx = lo + Math.max(0, aln.endTargetOffset);
+            const endWord = words[endFlatIdx] || slice[Math.max(0, aln.endTargetOffset)];
+            let bonus = 0;
+            if (centerPage && endWord && endWord.page === centerPage) {
+                bonus += 0.35;
+            }
+            if (endWord && Math.abs(endFlatIdx - this.cursorIdx) <= 45) {
+                bonus += 0.25;
+            }
+            scored.push({
+                totalScore: aln.score + bonus,
+                matchedCount,
+                endFlatIdx,
+                surah: endWord ? endWord.surah : 0,
+            });
+        }
+
+        if (scored.length === 0) return null;
+        scored.sort((a, b) => b.totalScore - a.totalScore);
+        const best = scored[0];
+        const secondBest = scored.find(
+            c => c.surah !== best.surah || Math.abs(c.endFlatIdx - best.endFlatIdx) > 18
+        ) || null;
+        const ambiguous = Boolean(secondBest && best.totalScore - secondBest.totalScore < 1.2);
+        return {
+            totalScore: best.totalScore,
+            matchedCount: best.matchedCount,
+            endFlatIdx: best.endFlatIdx,
+            ambiguous,
+        };
     }
 
     _autoLocate(spokenTokens) {
@@ -968,31 +1122,44 @@ export class QuranTrackerSession {
                 }
             }
 
+            if (this.localWindowMode?.strict) {
+                const localHit = this._locateWithinPages(
+                    spokenTokens,
+                    this.localWindowMode.minPage,
+                    this.localWindowMode.maxPage,
+                    this.localWindowMode.centerPage
+                );
+                const strongLocal = Boolean(
+                    localHit &&
+                    localHit.matchedCount >= 3 &&
+                    (!localHit.ambiguous || localHit.matchedCount >= 4)
+                );
+                if (!strongLocal && !this._confirmAutoLock(localHit, nowMs)) {
+                    return { state: this.getPositionState(), newMistake: null, matched: false, localSearching: true };
+                }
+                const state = this._applyAutoLock(localHit.endFlatIdx, nowMs);
+                return { state, newMistake: null, matched: true, autoLocked: true };
+            }
+
+            if (this.localWindowMode && !this.localWindowMode.strict) {
+                const preferredHit = this._locateWithinPages(
+                    spokenTokens,
+                    this.localWindowMode.minPage,
+                    this.localWindowMode.maxPage,
+                    this.localWindowMode.centerPage
+                );
+                if (preferredHit && preferredHit.matchedCount >= 3 && (!preferredHit.ambiguous || preferredHit.matchedCount >= 4)) {
+                    const state = this._applyAutoLock(preferredHit.endFlatIdx, nowMs);
+                    return { state, newMistake: null, matched: true, autoLocked: true };
+                }
+            }
+
             const located = this._autoLocate(spokenTokens);
             if (!this._confirmAutoLock(located, nowMs)) {
                 return { state: this.getPositionState(), newMistake: null, matched: false };
             }
-            this.cursorIdx = located.endFlatIdx;
-            this.confirmedCursorIdx = located.endFlatIdx;
-            this.locked = true;
-            this.seenStrongWordsSet.add(this.cursorIdx);
-            this.autoLockCandidate = null;
-            this.pendingMismatch = null;
-            this.lastMatchedAtMs = nowMs;
-            this.lastRealMatchAtMs = nowMs;
-            this.lastGlideAtMs = nowMs;
-            this.glideCarryWords = 0;
-            this.unmatchedStreak = 0;
-            this.offTrack = false;
-            this.offTrackPendingAt = 0;
-            this.offTrackTargetIdx = null;
-            this.remoteVotes = [];
-            const locWord = this.index.words[this.cursorIdx];
-            if (locWord) {
-                this.hintPage = locWord.page;
-                this.hintSurah = locWord.surah;
-            }
-            return { state: this.getPositionState(), newMistake: null, matched: true, autoLocked: true };
+            const state = this._applyAutoLock(located.endFlatIdx, nowMs);
+            return { state, newMistake: null, matched: true, autoLocked: true };
         }
 
         const words = this.index.words;
@@ -1343,26 +1510,27 @@ export class QuranTrackerSession {
         // If user only opened a surah/page context (haven't clicked a word or matched words here yet)
         // and the student begins reading elsewhere (e.g. ayah 118 of the surah or mid-page), snap cleanly after confirmation.
         if (this.seenStrongWordsSet.size === 0 && !this.explicitWordLock && spokenTokens.length >= 3) {
+            if (this.localWindowMode) {
+                const preferredHit = this._locateWithinPages(
+                    spokenTokens,
+                    this.localWindowMode.minPage,
+                    this.localWindowMode.maxPage,
+                    this.localWindowMode.centerPage
+                );
+                if (
+                    preferredHit &&
+                    preferredHit.matchedCount >= 3 &&
+                    (!preferredHit.ambiguous || preferredHit.matchedCount >= 4)
+                ) {
+                    const state = this._applyAutoLock(preferredHit.endFlatIdx, nowMs);
+                    return { state, newMistake: null, matched: true, autoLocked: true };
+                }
+            }
+
             const located = this._autoLocate(spokenTokens);
             if (this._confirmAutoLock(located, nowMs)) {
-                this.cursorIdx = located.endFlatIdx;
-                this.confirmedCursorIdx = located.endFlatIdx;
-                this.locked = true;
-                this.autoLockCandidate = null;
-                this.pendingMismatch = null;
-                this.lastMatchedAtMs = nowMs;
-                this.lastRealMatchAtMs = nowMs;
-                this.lastGlideAtMs = nowMs;
-                this.glideCarryWords = 0;
-                this.unmatchedStreak = 0;
-                this.remoteVotes = [];
-                this.seenStrongWordsSet.add(located.endFlatIdx);
-                const locWord = words[this.cursorIdx];
-                if (locWord) {
-                    this.hintPage = locWord.page;
-                    this.hintSurah = locWord.surah;
-                }
-                return { state: this.getPositionState(), newMistake: null, matched: true, autoLocked: true };
+                const state = this._applyAutoLock(located.endFlatIdx, nowMs);
+                return { state, newMistake: null, matched: true, autoLocked: true };
             }
         }
 
