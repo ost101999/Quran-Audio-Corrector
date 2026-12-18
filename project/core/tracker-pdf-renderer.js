@@ -29,6 +29,21 @@ function mapStdPageToPdfPage(stdPage, totalSourcePages, pageOffset = 0) {
     return clamp(p + off, 1, total);
 }
 
+function mapPdfPageToStdPage(pdfPage, totalSourcePages, pageOffset = 0) {
+    const total = Math.max(1, Math.trunc(Number(totalSourcePages) || 604));
+    const p = clamp(Math.trunc(Number(pdfPage) || 1), 1, total);
+    const off = Number.isFinite(Number(pageOffset)) ? Math.trunc(Number(pageOffset)) : 0;
+
+    if (isSupported620Pdf(total)) {
+        const extraFront = Math.max(0, total - 620);
+        return clamp(p - extraFront - off, 1, 604);
+    }
+    if (total === 605) {
+        return clamp(p - 1 - off, 1, 604);
+    }
+    return clamp(p - off, 1, 604);
+}
+
 function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname, '..') } = {}) {
     let offscreenWin = null;
     let initPromise = null;
@@ -226,6 +241,109 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
         `, true);
     };
 
+    const runBookmarksInWindow = async ({ readablePath, mtimeMs, size, pageOffset = 0 }) => {
+        const win = await ensureOffscreenReady();
+        const payload = {
+            readablePath,
+            mtimeMs,
+            size,
+            pageOffset: Number.isFinite(Number(pageOffset)) ? Math.trunc(Number(pageOffset)) : 0,
+        };
+
+        return win.webContents.executeJavaScript(`
+            (async () => {
+                const { pdfjsLib, fs } = window.__trackerPdfInit;
+                const req = ${JSON.stringify(payload)};
+                let st = window.__trackerPdfInit.state;
+                if (!st || st.path !== req.readablePath || st.mtimeMs !== req.mtimeMs || st.size !== req.size) {
+                    if (st && st.doc) {
+                        try { await st.doc.destroy(); } catch {}
+                    }
+                    const buf = fs.readFileSync(req.readablePath);
+                    const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+                    const doc = await pdfjsLib.getDocument({ data: bytes, verbosity: 0, disableWorker: true }).promise;
+                    st = { path: req.readablePath, mtimeMs: req.mtimeMs, size: req.size, doc, numPages: doc.numPages };
+                    window.__trackerPdfInit.state = st;
+                }
+
+                const total = Math.max(1, st.numPages || 604);
+                const is620 = total >= 618 && total <= 625;
+                const extraFront = is620 ? Math.max(0, total - 620) : 0;
+                const mapToStd = (pdfPg) => {
+                    if (is620) return Math.max(1, Math.min(604, pdfPg - extraFront - req.pageOffset));
+                    if (total === 605) return Math.max(1, Math.min(604, pdfPg - 1 - req.pageOffset));
+                    return Math.max(1, Math.min(604, pdfPg - req.pageOffset));
+                };
+
+                const outline = await st.doc.getOutline();
+                const items = [];
+                const walk = async (nodes, depth) => {
+                    if (!Array.isArray(nodes)) return;
+                    for (const node of nodes) {
+                        let pdfPage = null;
+                        if (node?.dest) {
+                            try {
+                                const dest = typeof node.dest === 'string'
+                                    ? await st.doc.getDestination(node.dest)
+                                    : node.dest;
+                                if (Array.isArray(dest) && dest[0]) {
+                                    const idx = await st.doc.getPageIndex(dest[0]);
+                                    if (Number.isInteger(idx) && idx >= 0) {
+                                        pdfPage = idx + 1;
+                                    }
+                                }
+                            } catch {}
+                        }
+                        const rawTitle = String(node?.title || '').trim();
+                        const stdPage = pdfPage ? mapToStd(pdfPage) : null;
+                        items.push({
+                            title: rawTitle,
+                            pdfPage,
+                            stdPage,
+                            depth,
+                        });
+                        if (Array.isArray(node?.items) && node.items.length > 0) {
+                            await walk(node.items, depth + 1);
+                        }
+                    }
+                };
+                await walk(outline, 0);
+
+                return {
+                    ok: true,
+                    bookmarks: items,
+                    totalPdfPages: total,
+                    mtimeMs: req.mtimeMs,
+                    size: req.size,
+                    sourcePdfPath: req.readablePath,
+                };
+            })()
+        `, true);
+    };
+
+    const getPdfBookmarks = (sourcePdfPath, { pageOffset = 0 } = {}) => {
+        if (disposed) return Promise.resolve({ ok: false, reason: 'DISPOSED', bookmarks: [] });
+        const fresh = getPdfFreshness(sourcePdfPath);
+        if (!fresh.ok) return Promise.resolve({ ...fresh, bookmarks: [] });
+
+        return new Promise((resolve) => {
+            queue.push({
+                priority: 0,
+                seq: ++jobSeq,
+                cacheKey: `__bookmarks__|${fresh.readablePath}|${fresh.mtimeMs}|${fresh.size}|${pageOffset}`,
+                isBookmarkJob: true,
+                params: {
+                    readablePath: fresh.readablePath,
+                    mtimeMs: fresh.mtimeMs,
+                    size: fresh.size,
+                    pageOffset,
+                },
+                resolve,
+            });
+            void drainQueue();
+        });
+    };
+
     const drainQueue = async () => {
         if (draining) return;
         draining = true;
@@ -234,6 +352,17 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
                 queue.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
                 const job = queue.shift();
                 if (!job) continue;
+
+                if (job.isBookmarkJob) {
+                    try {
+                        const bmRes = await runBookmarksInWindow(job.params);
+                        job.resolve(bmRes);
+                    } catch (err) {
+                        resetOffscreenWindow();
+                        job.resolve({ ok: false, reason: err?.message || 'BOOKMARKS_FAILED', bookmarks: [] });
+                    }
+                    continue;
+                }
 
                 const cached = lruCache.get(job.cacheKey);
                 if (cached) {
@@ -344,6 +473,7 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
     return {
         renderStdPage,
         prefetchStdPages,
+        getPdfBookmarks,
         getPdfFreshness,
         dispose,
     };
@@ -352,4 +482,5 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
 module.exports = {
     createTrackerPdfRenderer,
     mapStdPageToPdfPage,
+    mapPdfPageToStdPage,
 };

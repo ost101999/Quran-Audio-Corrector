@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -111,6 +112,13 @@ interface PdfImgRect {
   height: number;
 }
 
+interface PdfBookmarkItem {
+  title: string;
+  pdfPage: number | null;
+  stdPage: number | null;
+  depth: number;
+}
+
 function getPdfLineGridSpec(layoutKind: 'mushaf620' | 'mushaf604', stdPage: number) {
   if (layoutKind === 'mushaf620') {
     if (stdPage === 1) return { topFrac: 0.116, botFrac: 0.520, startL: 2, count: 7 };
@@ -218,6 +226,9 @@ export default function TrackerMushafView() {
   const [pdfPageData, setPdfPageData] = useState<PdfPageData | null>(null);
   const [pdfInitialChecked, setPdfInitialChecked] = useState<boolean>(false);
   const [pdfImgRect, setPdfImgRect] = useState<PdfImgRect | null>(null);
+  const [showBookmarksSidebar, setShowBookmarksSidebar] = useState<boolean>(false);
+  const [bookmarksLoading, setBookmarksLoading] = useState<boolean>(false);
+  const [bookmarks, setBookmarks] = useState<PdfBookmarkItem[]>([]);
   const [bandRect, setBandRect] = useState<{ top: number; height: number; visible: boolean }>({
     top: 0,
     height: 28,
@@ -412,6 +423,17 @@ export default function TrackerMushafView() {
         return;
       }
 
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyA') {
+        e.preventDefault();
+        setShowBookmarksSidebar(prev => !prev);
+        return;
+      }
+
+      if (e.code === 'Escape') {
+        setShowBookmarksSidebar(false);
+        return;
+      }
+
       const m = /^Numpad([0-9])$/.exec(e.code);
       if (!m) return;
       const digit = Number(m[1]);
@@ -540,6 +562,29 @@ export default function TrackerMushafView() {
     if (viewMode !== 'pdf') return;
     void fetchStudentPdfPage(displayedPage, false);
   }, [viewMode, displayedPage, studentPdfPath, fetchStudentPdfPage]);
+
+  // Fetch PDF bookmarks whenever the Bookmarks sidebar is opened or the student PDF updates
+  useEffect(() => {
+    if (!showBookmarksSidebar) return;
+    const api = window.correctorAPI;
+    if (!api?.getTrackerBookmarks) return;
+    let alive = true;
+    setBookmarksLoading(true);
+    void api.getTrackerBookmarks({ sourcePdfPath: activePdfPath || undefined })
+      .then((res) => {
+        if (!alive) return;
+        setBookmarks(Array.isArray(res?.bookmarks) ? res.bookmarks : []);
+      })
+      .catch(() => {
+        if (alive) setBookmarks([]);
+      })
+      .finally(() => {
+        if (alive) setBookmarksLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [showBookmarksSidebar, activePdfPath, pdfPageData?.mtimeMs]);
 
   // Poll lightweight file stat every 5s (and on window focus) so newly saved Xodo marks reflect live without flicker
   useEffect(() => {
@@ -1135,7 +1180,92 @@ export default function TrackerMushafView() {
           </div>
 
           {/* Authentic Student PDF Mushaf (with highlights/boxes/notes) OR 15-Line Digital Uthmani Mushaf */}
-          <div dir="rtl" className={`${dragRegionClass} flex-1 min-h-0 ${isPdfDisplayActive ? 'px-1.5 py-1' : 'px-2.5 py-2'} flex flex-col`}>
+          <div dir="rtl" className={`${dragRegionClass} relative flex-1 min-h-0 ${isPdfDisplayActive ? 'px-1.5 py-1' : 'px-2.5 py-2'} flex flex-col`}>
+            {/* Xodo-Style Bookmarks Sidebar Drawer (toggle via 'A' key) */}
+            {showBookmarksSidebar && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="hud-no-drag absolute inset-y-1 right-1 z-30 w-60 sm:w-64 rounded-xl bg-[#FAF1DA]/96 backdrop-blur-md border border-[#B89452]/65 shadow-2xl flex flex-col overflow-hidden"
+              >
+                <div className="shrink-0 px-3 py-2 bg-[#EFE2C1]/95 border-b border-[#B89452]/45 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[#3B2A10] min-w-0">
+                    <Bookmark size={14} className="text-[#8A6520] shrink-0" />
+                    <span className="text-xs font-bold truncate">العلامات المرجعية</span>
+                    {!bookmarksLoading && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#B89452]/20 text-[#6B4A14] tabular-nums">
+                        {bookmarks.length}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowBookmarksSidebar(false)}
+                    title="إغلاق (Esc)"
+                    className="p-1 rounded-md hover:bg-[#B89452]/20 text-[#5C4520] hover:text-[#1B150E] transition-colors shrink-0"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+
+                <div className="flex-1 min-h-0 overflow-y-auto hud-scroll p-2 space-y-1">
+                  {bookmarksLoading ? (
+                    <div className="h-32 flex flex-col items-center justify-center gap-2 text-[#6B4A14] text-xs">
+                      <Loader2 size={18} className="animate-spin text-[#8A6520]" />
+                      <span>جاري قراءة العلامات...</span>
+                    </div>
+                  ) : bookmarks.length === 0 ? (
+                    <div className="h-36 px-3 flex flex-col items-center justify-center text-center gap-1.5 text-[#6B4A14]">
+                      <Bookmark size={22} className="text-[#8A6520]/60" />
+                      <span className="text-xs font-bold">لا توجد علامات مرجعية</span>
+                      <span className="text-[11px] opacity-75">أضف علامات في Xodo واحفظ الملف لتظهر هنا</span>
+                    </div>
+                  ) : (
+                    bookmarks.map((bm, idx) => {
+                      const cleanTitle = bm.title.replace(/^[ـ\s\-_=]+|[ـ\s\-_=]+$/g, '').trim();
+                      const isSectionHeader = /^ـ{3,}/.test(bm.title) || /الحفظ|المراجعة|الجديد/.test(cleanTitle);
+                      const displayLabel = cleanTitle || (bm.stdPage ? `صفحة ${bm.stdPage}` : `علامة ${idx + 1}`);
+                      const isCurrent = bm.stdPage != null && bm.stdPage === displayedPage;
+                      return (
+                        <button
+                          key={`bm_${idx}_${bm.pdfPage ?? 'x'}`}
+                          type="button"
+                          disabled={!bm.stdPage}
+                          onClick={() => {
+                            if (!bm.stdPage) return;
+                            cancelPeek(false);
+                            setShowBookmarksSidebar(false);
+                            void window.correctorAPI?.trackerSetPage?.(bm.stdPage);
+                            showToast(`الانتقال إلى ص ${bm.stdPage}`, 1000);
+                          }}
+                          style={{ paddingRight: `${10 + Math.min(3, bm.depth) * 12}px` }}
+                          className={`w-full text-right rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 transition-colors ${
+                            !bm.stdPage
+                              ? 'opacity-50 cursor-default'
+                              : isCurrent
+                                ? 'bg-emerald-700/20 text-emerald-950 border border-emerald-700/40 font-bold cursor-pointer'
+                                : isSectionHeader
+                                  ? 'bg-[#EFE2C1]/85 hover:bg-[#E7D3A3]/90 text-[#6B4A14] border-r-2 border-[#B89452] font-bold cursor-pointer'
+                                  : 'hover:bg-[#EFE2C1]/80 text-[#2F1E06] cursor-pointer'
+                          }`}
+                        >
+                          <span dir="auto" className="text-xs truncate flex-1 min-w-0">
+                            {displayLabel}
+                          </span>
+                          {bm.stdPage != null && (
+                            <span
+                              style={{ fontFamily: DIGITS_FONT_FAMILY }}
+                              className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#B89452]/18 text-[#5C4520] tabular-nums"
+                            >
+                              {bm.stdPage}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
             <div className="relative flex-1 min-h-0 rounded-xl p-1 flex flex-col">
               {/* Double Decorative Mushaf Frame (only shown in Digital mode; PDF has its own ornate frame) */}
               {!isPdfDisplayActive && (

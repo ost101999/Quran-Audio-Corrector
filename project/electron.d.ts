@@ -45,6 +45,21 @@ declare global {
         mtimeMs?: number;
         size?: number;
       }>;
+      getTrackerBookmarks?: (payload?: { sourcePdfPath?: string }) => Promise<{
+        ok: boolean;
+        reason?: string;
+        bookmarks: Array<{
+          title: string;
+          pdfPage: number | null;
+          stdPage: number | null;
+          depth: number;
+        }>;
+        totalPdfPages?: number;
+        mtimeMs?: number;
+        size?: number;
+        sourcePdfPath?: string;
+        requestedPdfPath?: string;
+      }>;
       trackerSetSurah?: (surah: number) => Promise<any>;
       trackerSetPage?: (page: number) => Promise<any>;
       trackerJumpToWord?: (flatIdx: number) => Promise<any>;

@@ -1394,6 +1394,22 @@ ipcMain.handle('tracker:check-pdf-freshness', async (_event, payload = {}) => {
     };
 });
 
+ipcMain.handle('tracker:get-bookmarks', async (_event, payload = {}) => {
+    const explicitPath = String(payload?.sourcePdfPath || '').trim();
+    const pdfPath = (explicitPath && fs.existsSync(explicitPath))
+        ? explicitPath
+        : await resolveCurrentStudentPdfPath();
+    if (!pdfPath || !fs.existsSync(pdfPath)) {
+        return { ok: false, reason: 'NO_PDF', bookmarks: [] };
+    }
+    const renderer = ensureTrackerPdfRenderer();
+    const res = await renderer.getPdfBookmarks(pdfPath);
+    return {
+        ...res,
+        requestedPdfPath: pdfPath,
+    };
+});
+
 ipcMain.handle('tracker:set-surah', async (_event, surah) => {
     return trackerController ? trackerController.setManualSurah(surah) : null;
 });
