@@ -138,7 +138,7 @@ function getPdfLineGridSpec(layoutKind: 'mushaf620' | 'mushaf604', stdPage: numb
   if (layoutKind === 'mushaf620') {
     if (stdPage === 1) return { topFrac: 0.116, botFrac: 0.520, startL: 2, count: 7 };
     if (stdPage === 2) return { topFrac: 0.596, botFrac: 0.955, startL: 3, count: 6 };
-    return { topFrac: 0.048003, botFrac: 0.966397, startL: 1, count: 15 };
+    return { topFrac: 0.0624, botFrac: 0.9582, startL: 1, count: 15 };
   }
   if (stdPage <= 2) {
     return { topFrac: 0.25, botFrac: 0.77, startL: stdPage === 1 ? 2 : 3, count: stdPage === 1 ? 7 : 6 };
