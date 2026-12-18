@@ -55,6 +55,7 @@ declare global {
       trackerSetClickThrough?: (enabled: boolean) => Promise<{ ok: boolean; clickThrough?: boolean }>;
       trackerTempMouseCapture?: (allowInteraction: boolean) => void;
       onTrackerClickThroughChanged?: (cb: (enabled: boolean) => void) => () => void;
+      onTrackerSummoned?: (cb: () => void) => () => void;
       trackerSetSize?: (bounds: { width: number; anchorRight?: boolean }) => Promise<{ ok: boolean; width?: number; height?: number }>;
       trackerResizeStart?: (payload: { corner: 'bottom-left' | 'bottom-right' }) => Promise<{ ok: boolean }>;
       trackerResizeMove?: () => void;

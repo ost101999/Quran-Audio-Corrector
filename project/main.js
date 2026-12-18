@@ -37,7 +37,7 @@ const {
 
 let mainWindow = null;
 let trackerWindow = null;
-let trackerClickThrough = true;
+let trackerClickThrough = false;
 let tray = null;
 let devModeController = null;
 const loadLiveCore = (relPath) => devModeController ? devModeController.requireModule(relPath) : require(relPath);
@@ -681,24 +681,32 @@ function applyTrackerClickThrough(enabled, notifyRenderer = false) {
 }
 
 const TRACKER_ASPECT_RATIO = 460 / 720;
+const DEFAULT_TRACKER_BOUNDS = { x: -936, y: 339, width: 808, height: 1265 };
 let trackerResizeSession = null;
 
 function ensureTrackerWindow() {
     if (trackerWindow && !trackerWindow.isDestroyed()) return trackerWindow;
 
-    const primary = screen.getPrimaryDisplay().workArea;
-    const maxH = Math.max(480, Math.min(720, primary.height - 40));
-    const maxW = Math.max(320, Math.min(460, primary.width - 40));
-    const width = Math.max(320, Math.min(maxW, Math.round(maxH * TRACKER_ASPECT_RATIO)));
+    const savedHud = loadHudState();
+    const savedB = savedHud?.trackerBounds;
+    const base = (savedB && Number.isFinite(Number(savedB.width)) && Number.isFinite(Number(savedB.height)) && Number(savedB.width) >= 320)
+        ? {
+            x: Number.isFinite(Number(savedB.x)) ? Math.round(Number(savedB.x)) : DEFAULT_TRACKER_BOUNDS.x,
+            y: Number.isFinite(Number(savedB.y)) ? Math.round(Number(savedB.y)) : DEFAULT_TRACKER_BOUNDS.y,
+            width: Math.round(Number(savedB.width)),
+            height: Math.round(Number(savedB.height)),
+        }
+        : { ...DEFAULT_TRACKER_BOUNDS };
+
+    const targetDisplay = screen.getDisplayNearestPoint({
+        x: Math.round(base.x + base.width / 2),
+        y: Math.round(base.y + base.height / 2),
+    });
+    const area = targetDisplay?.workArea || screen.getPrimaryDisplay().workArea;
+    const maxW = Math.max(320, Math.min(area.width - 16, Math.round((area.height - 16) * TRACKER_ASPECT_RATIO)));
+    const width = Math.max(320, Math.min(base.width, maxW));
     const height = Math.round(width / TRACKER_ASPECT_RATIO);
-    const defaultX = primary.x + 16;
-    const defaultY = primary.y + Math.round((primary.height - height) / 2);
-    const pos = clampHudCoordinates(
-        defaultX,
-        defaultY,
-        width,
-        height
-    );
+    const pos = clampHudCoordinates(base.x, base.y, width, height);
 
     trackerWindow = new BrowserWindow({
         width,
@@ -770,16 +778,26 @@ function ensureTrackerWindow() {
 function showTrackerWindowInactive() {
     const win = ensureTrackerWindow();
     if (!win || win.isDestroyed()) return;
-    if (win.webContents.isLoading()) {
-        win.once('ready-to-show', () => {
-            if (win && !win.isDestroyed()) {
-                win.setSkipTaskbar(true);
-                win.showInactive();
-            }
-        });
-    } else {
+    let revealed = false;
+    const reveal = () => {
+        if (revealed || !win || win.isDestroyed()) return;
+        revealed = true;
+        if (win.isMinimized()) win.restore();
         win.setSkipTaskbar(true);
         win.showInactive();
+        if (process.platform === 'darwin') win.setAlwaysOnTop(true, 'floating');
+        else win.setAlwaysOnTop(true, 'screen-saver');
+        if (typeof win.moveTop === 'function') win.moveTop();
+        if (!win.isVisible()) win.show();
+        if (!win.webContents.isDestroyed()) {
+            win.webContents.send('tracker:summoned');
+        }
+    };
+    if (win.webContents.isLoading()) {
+        win.once('ready-to-show', reveal);
+        win.webContents.once('did-finish-load', reveal);
+    } else {
+        reveal();
     }
 }
 
@@ -822,6 +840,11 @@ async function startTrackerSession(studentPayload) {
 
 async function stopTrackerSession() {
     if (trackerWindow && !trackerWindow.isDestroyed()) {
+        try {
+            if (trackerWindow.isFocused()) {
+                trackerWindow.blur();
+            }
+        } catch { /* ignore */ }
         trackerWindow.hide();
     }
     if (!trackerController) return null;
@@ -829,7 +852,8 @@ async function stopTrackerSession() {
 }
 
 async function toggleTrackerSession(studentPayload) {
-    if (trackerController?.isActive()) {
+    const windowVisible = Boolean(trackerWindow && !trackerWindow.isDestroyed() && trackerWindow.isVisible());
+    if (trackerController?.isActive() || windowVisible) {
         return stopTrackerSession();
     }
     return startTrackerSession(studentPayload);

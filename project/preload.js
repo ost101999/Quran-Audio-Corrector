@@ -50,6 +50,11 @@ contextBridge.exposeInMainWorld('correctorAPI', {
         ipcRenderer.on('tracker:click-through-changed', handler);
         return () => ipcRenderer.removeListener('tracker:click-through-changed', handler);
     },
+    onTrackerSummoned: (cb) => {
+        const handler = () => cb();
+        ipcRenderer.on('tracker:summoned', handler);
+        return () => ipcRenderer.removeListener('tracker:summoned', handler);
+    },
     trackerSetSize: (bounds) => ipcRenderer.invoke('tracker:set-size', bounds),
     trackerResizeStart: (payload) => ipcRenderer.invoke('tracker:resize-start', payload),
     trackerResizeMove: () => ipcRenderer.send('tracker:resize-move'),

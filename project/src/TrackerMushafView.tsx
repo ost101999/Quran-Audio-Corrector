@@ -205,7 +205,8 @@ export default function TrackerMushafView() {
   const [editingPage, setEditingPage] = useState<boolean>(false);
   const [pageInput, setPageInput] = useState<string>('1');
   const [isPeeking, setIsPeeking] = useState<boolean>(false);
-  const [pageOpacity, setPageOpacity] = useState<number>(0.6);
+  const [pageOpacity, setPageOpacity] = useState<number>(1.0);
+  const [summonFlashTick, setSummonFlashTick] = useState<number>(0);
   const [interactiveOverride, setInteractiveOverride] = useState<boolean>(false);
   const [explicitClickThrough, setExplicitClickThrough] = useState<boolean>(false);
   const [opacityToast, setOpacityToast] = useState<string | null>(null);
@@ -351,6 +352,11 @@ export default function TrackerMushafView() {
       }
     });
 
+    const unsubSummoned = api.onTrackerSummoned?.(() => {
+      if (!alive) return;
+      setSummonFlashTick(t => t + 1);
+    });
+
     return () => {
       alive = false;
       if (peekTimerRef.current !== null) {
@@ -367,6 +373,7 @@ export default function TrackerMushafView() {
       }
       if (unsubState) unsubState();
       if (unsubClickThrough) unsubClickThrough();
+      if (unsubSummoned) unsubSummoned();
     };
   }, [loadPage, showToast]);
 
@@ -920,6 +927,15 @@ export default function TrackerMushafView() {
   return (
     <div className={`${dragRegionClass} w-full h-full p-1`}>
       <div className="relative w-full h-full rounded-2xl text-[#1B150E] flex flex-col overflow-hidden">
+        {/* Subtle Summon Pulse Glow on Window Reveal */}
+        {summonFlashTick > 0 && (
+          <div
+            key={`summon_${summonFlashTick}`}
+            aria-hidden
+            className="tracker-summon-flash pointer-events-none absolute inset-0 rounded-2xl z-40"
+          />
+        )}
+
         {/* Layer 1: Background Parchment & Frame (controlled cleanly by pageOpacity) */}
         <div
           aria-hidden
