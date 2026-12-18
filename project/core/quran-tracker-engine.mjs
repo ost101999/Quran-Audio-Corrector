@@ -888,8 +888,8 @@ export class QuranTrackerSession {
 
         const words = this.index.words;
         const anchor = Math.max(0, this.confirmedCursorIdx);
-        const lo = Math.max(0, anchor - 15);
-        const hi = Math.min(words.length, Math.max(anchor, this.cursorIdx) + 50);
+        const lo = Math.max(0, anchor - 8);
+        const hi = Math.min(words.length, Math.max(anchor, this.cursorIdx) + 25);
         if (hi <= lo) return null;
 
         let tgtStream = '';
@@ -996,9 +996,9 @@ export class QuranTrackerSession {
         }
 
         const words = this.index.words;
-        const lookahead = this.trackingOnly ? 45 : 24;
+        const lookahead = this.trackingOnly ? 22 : 24;
         const searchAnchor = this.trackingOnly ? Math.min(this.confirmedCursorIdx, this.cursorIdx) : this.cursorIdx;
-        const winStart = Math.max(0, searchAnchor - 20);
+        const winStart = Math.max(0, searchAnchor - (this.trackingOnly ? 10 : 20));
         const winEnd = Math.min(words.length, Math.max(this.confirmedCursorIdx, this.cursorIdx) + lookahead);
         const windowSlice = words.slice(winStart, winEnd);
 
@@ -1030,14 +1030,14 @@ export class QuranTrackerSession {
             let allowed = false;
             if (this.trackingOnly) {
                 const strongBackOrLocal = (opsMatched.length >= 2 && ratio >= 0.45) || (contiguousRun >= 3 && ratio >= 0.35);
-                if (gap <= 6) {
+                if (gap <= 4) {
                     // Reject weak backward coincidences (e.g. 2 common words out of 7 from another page)
                     allowed = lastFlat <= this.cursorIdx
                         ? ((opsMatched.length >= 2 && ratio >= 0.55) || contiguousRun >= 3)
                         : strongBackOrLocal;
-                } else if (gap <= 20) {
+                } else if (gap <= 12) {
                     allowed = opsMatched.length >= 3 && (ratio >= 0.45 || contiguousRun >= 3);
-                } else if (gap <= 45) {
+                } else if (gap <= 22) {
                     allowed = opsMatched.length >= 3 && ratio >= 0.55;
                 }
             } else if (opsMatched.length >= 2 && ratio >= 0.5) {
@@ -1373,7 +1373,7 @@ export class QuranTrackerSession {
         // Spaceless stream alignment rescue (trackingOnly): catches tajwid merges/splits like "وَسَطَلْتَ كُنُوا" or "إِنَّ كَيْدًا"
         if (this.trackingOnly && this.locked && !this.offTrack) {
             const streamTargetIdx = this._matchSpacelessStream(spokenTokens);
-            if (streamTargetIdx != null && streamTargetIdx >= this.confirmedCursorIdx - 8) {
+            if (streamTargetIdx != null && streamTargetIdx >= this.confirmedCursorIdx - 5) {
                 if (streamTargetIdx > this.confirmedCursorIdx) {
                     this.confirmedCursorIdx = streamTargetIdx;
                 }
@@ -1405,7 +1405,7 @@ export class QuranTrackerSession {
         ) {
             const located = this._autoLocate(spokenTokens);
             if (located) {
-                const MAX_GREEN_WORDS = 45;
+                const MAX_GREEN_WORDS = 22;
                 const refAnchor = this.confirmedCursorIdx > 0 ? this.confirmedCursorIdx : this.cursorIdx;
                 const currWord = words[refAnchor] || words[this.cursorIdx];
                 const locWord = words[located.endFlatIdx];
@@ -1482,10 +1482,10 @@ export class QuranTrackerSession {
             }
         }
 
-        // Predictive momentum glide (trackingOnly): smoothly step forward up to +12 words (~1.2 lines) from
+        // Predictive momentum glide (trackingOnly): smoothly step forward up to +6 words (~half line) from
         // confirmedCursorIdx while the student is continuously speaking so temporary tajwid/Whisper slurs never freeze the bar.
         if (this.trackingOnly && this.locked && !this.offTrack && !remoteVoteAdded && spokenTokens.length >= 2) {
-            const maxHorizon = Math.min(words.length - 1, this.confirmedCursorIdx + 12);
+            const maxHorizon = Math.min(words.length - 1, this.confirmedCursorIdx + 6);
             const refMs = this.lastGlideAtMs || this.lastRealMatchAtMs || nowMs;
             const dtMs = nowMs - refMs;
             if (dtMs > 3000) {
