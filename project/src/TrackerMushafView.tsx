@@ -1628,23 +1628,23 @@ export default function TrackerMushafView() {
           onPointerDown={(e) => startCornerResize('top-right', e)}
           title="اسحب لتغيير الحجم"
           style={{ opacity: chromeOpacity }}
-          className="hud-no-drag group absolute top-0 right-0 z-30 w-4 h-4 cursor-nesw-resize flex items-start justify-end p-0.5"
+          className="hud-no-drag group absolute top-0 right-0 z-30 w-5 h-5 cursor-nesw-resize flex items-start justify-end pt-1.5 pr-1.5"
         >
-          <span className="block w-2.5 h-2.5 border-r-2 border-t-2 border-[#8A6520]/45 group-hover:border-[#8A6520] rounded-tr transition-colors" />
+          <span className="block w-3 h-3 border-r-2 border-t-2 border-[#8A6520]/45 group-hover:border-[#8A6520] rounded-tr transition-colors" />
         </div>
         <div
           onPointerDown={(e) => startCornerResize('top-left', e)}
           title="اسحب لتغيير الحجم"
           style={{ opacity: chromeOpacity }}
-          className="hud-no-drag group absolute top-0 left-0 z-30 w-4 h-4 cursor-nwse-resize flex items-start justify-start p-0.5"
+          className="hud-no-drag group absolute top-0 left-0 z-30 w-5 h-5 cursor-nwse-resize flex items-start justify-start pt-1.5 pl-1.5"
         >
-          <span className="block w-2.5 h-2.5 border-l-2 border-t-2 border-[#8A6520]/45 group-hover:border-[#8A6520] rounded-tl transition-colors" />
+          <span className="block w-3 h-3 border-l-2 border-t-2 border-[#8A6520]/45 group-hover:border-[#8A6520] rounded-tl transition-colors" />
         </div>
         <div
           onPointerDown={(e) => startCornerResize('bottom-right', e)}
           title="اسحب لتغيير الحجم"
           style={{ opacity: chromeOpacity }}
-          className="hud-no-drag group absolute bottom-0 right-0 z-30 w-6 h-6 cursor-nwse-resize flex items-end justify-end p-1"
+          className="hud-no-drag group absolute bottom-0 right-0 z-30 w-6 h-6 cursor-nwse-resize flex items-end justify-end pb-1.5 pr-1.5"
         >
           <span className="block w-3 h-3 border-r-2 border-b-2 border-[#8A6520]/45 group-hover:border-[#8A6520] rounded-br transition-colors" />
         </div>
@@ -1652,7 +1652,7 @@ export default function TrackerMushafView() {
           onPointerDown={(e) => startCornerResize('bottom-left', e)}
           title="اسحب لتغيير الحجم"
           style={{ opacity: chromeOpacity }}
-          className="hud-no-drag group absolute bottom-0 left-0 z-30 w-6 h-6 cursor-nesw-resize flex items-end justify-start p-1"
+          className="hud-no-drag group absolute bottom-0 left-0 z-30 w-6 h-6 cursor-nesw-resize flex items-end justify-start pb-1.5 pl-1.5"
         >
           <span className="block w-3 h-3 border-l-2 border-b-2 border-[#8A6520]/45 group-hover:border-[#8A6520] rounded-bl transition-colors" />
         </div>
