@@ -1,11 +1,9 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AudioLines,
   BookOpen,
   ChevronLeft,
   ChevronRight,
   Compass,
-  ExternalLink,
   Eye,
   FileText,
   GripVertical,
@@ -210,8 +208,6 @@ export default function TrackerMushafView() {
   const [pageOpacity, setPageOpacity] = useState<number>(0.6);
   const [interactiveOverride, setInteractiveOverride] = useState<boolean>(false);
   const [explicitClickThrough, setExplicitClickThrough] = useState<boolean>(false);
-  const [autoMirrorXodo, setAutoMirrorXodo] = useState<boolean>(false);
-  const [ctrlHeld, setCtrlHeld] = useState<boolean>(false);
   const [opacityToast, setOpacityToast] = useState<string | null>(null);
   const [boxWidth, setBoxWidth] = useState<number>(380);
   const [boxHeight, setBoxHeight] = useState<number>(540);
@@ -243,10 +239,7 @@ export default function TrackerMushafView() {
   const opacityToastTimerRef = useRef<number | null>(null);
   const clickThroughDelayTimerRef = useRef<number | null>(null);
   const numpadTriggeredRef = useRef<boolean>(false);
-  const holdXodoTimerRef = useRef<number | null>(null);
-  const holdStartPosRef = useRef<{ x: number; y: number } | null>(null);
-  const suppressNextWordClickRef = useRef<boolean>(false);
-  const lastAutoMirroredPageRef = useRef<number>(0);
+  const xodoTargetPageRef = useRef<number>(1);
 
   const isClickThrough = !interactiveOverride && (pageOpacity < 0.99 || explicitClickThrough);
 
@@ -372,10 +365,6 @@ export default function TrackerMushafView() {
         window.clearTimeout(clickThroughDelayTimerRef.current);
         clickThroughDelayTimerRef.current = null;
       }
-      if (holdXodoTimerRef.current !== null) {
-        window.clearTimeout(holdXodoTimerRef.current);
-        holdXodoTimerRef.current = null;
-      }
       if (unsubState) unsubState();
       if (unsubClickThrough) unsubClickThrough();
     };
@@ -399,15 +388,23 @@ export default function TrackerMushafView() {
     }
   }, [isClickThrough]);
 
-  // Numpad 0..9 transparency control + Ctrl state tracking for Ctrl+Hold Xodo mirror
+  // Numpad 0..9 transparency control + Ctrl+C to jump Xodo to current page when focused
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Control') setCtrlHeld(true);
       const el = document.activeElement as HTMLElement | null;
       const tag = el?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) {
         return;
       }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyC') {
+        e.preventDefault();
+        const targetPage = xodoTargetPageRef.current || 1;
+        void window.correctorAPI?.trackerOpenInXodo?.(targetPage);
+        showToast('تم فتح الصفحة في Xodo', 1100);
+        return;
+      }
+
       const m = /^Numpad([0-9])$/.exec(e.code);
       if (!m) return;
       const digit = Number(m[1]);
@@ -421,31 +418,9 @@ export default function TrackerMushafView() {
       showToast(nextOpacity < 0.99 ? `${pct}% • وضع الرؤية فقط` : '100% • تحكم كامل', 1100);
     };
 
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Control') {
-        setCtrlHeld(false);
-        if (holdXodoTimerRef.current !== null) {
-          window.clearTimeout(holdXodoTimerRef.current);
-          holdXodoTimerRef.current = null;
-        }
-      }
-    };
-
-    const onBlur = () => {
-      setCtrlHeld(false);
-      if (holdXodoTimerRef.current !== null) {
-        window.clearTimeout(holdXodoTimerRef.current);
-        holdXodoTimerRef.current = null;
-      }
-    };
-
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
     };
   }, [showToast]);
 
@@ -772,7 +747,8 @@ export default function TrackerMushafView() {
   );
 
   const isNearPageEnd = activeLineIdx >= 0 && mushafLines.length > 0 && activeLineIdx >= mushafLines.length - 3;
-  const dragRegionClass = !isClickThrough && !ctrlHeld ? 'hud-drag' : 'hud-no-drag';
+  const dragRegionClass = !isClickThrough ? 'hud-drag' : 'hud-no-drag';
+  xodoTargetPageRef.current = isPeeking ? displayedPage : (pos?.page || displayedPage);
 
   const pdfBand = useMemo(() => {
     if (
@@ -796,10 +772,6 @@ export default function TrackerMushafView() {
   }, [isPdfDisplayActive, pdfPageData, pdfImgRect, isLocked, isPeeking, pos, displayedPage, activeLineNumber]);
 
   const handlePdfStageClick = useCallback((ev: React.MouseEvent<HTMLDivElement>) => {
-    if (suppressNextWordClickRef.current) {
-      ev.stopPropagation();
-      return;
-    }
     if (!pdfImgRect || !pdfPageData) return;
     const rect = ev.currentTarget.getBoundingClientRect();
     const clickX = ev.clientX - rect.left;
@@ -847,14 +819,6 @@ export default function TrackerMushafView() {
       void window.correctorAPI?.trackerJumpToWord?.(flatIdx);
     }
   }, [pdfImgRect, pdfPageData, isOffTrack, canAcceptOffTrackJump, pdfBand, mushafLines, displayedPage, acceptOffTrackJump, cancelPeek]);
-
-  // Optional auto-mirror Xodo whenever tracked page changes cleanly
-  useEffect(() => {
-    if (!autoMirrorXodo || !isLocked || isPeeking || !pos?.page) return;
-    if (pos.page === lastAutoMirroredPageRef.current) return;
-    lastAutoMirroredPageRef.current = pos.page;
-    void window.correctorAPI?.trackerOpenInXodo?.(pos.page, { keepFocus: true });
-  }, [autoMirrorXodo, isLocked, isPeeking, pos?.page]);
 
   // Smoothly update floating 3-line 4-sided feathered spotlight centered on activeLineNumber
   useLayoutEffect(() => {
@@ -956,53 +920,8 @@ export default function TrackerMushafView() {
     }
   };
 
-  const cancelCtrlHoldXodo = () => {
-    if (holdXodoTimerRef.current !== null) {
-      window.clearTimeout(holdXodoTimerRef.current);
-      holdXodoTimerRef.current = null;
-    }
-    holdStartPosRef.current = null;
-  };
-
-  const handleRootPointerDownCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
-    if (isClickThrough || !ev.ctrlKey || ev.button !== 0) {
-      cancelCtrlHoldXodo();
-      return;
-    }
-    cancelCtrlHoldXodo();
-    holdStartPosRef.current = { x: ev.clientX, y: ev.clientY };
-    const targetPage = pos?.page || displayedPage;
-    holdXodoTimerRef.current = window.setTimeout(() => {
-      holdXodoTimerRef.current = null;
-      holdStartPosRef.current = null;
-      suppressNextWordClickRef.current = true;
-      window.setTimeout(() => { suppressNextWordClickRef.current = false; }, 450);
-      void window.correctorAPI?.trackerOpenInXodo?.(targetPage);
-      showToast('تم فتح الصفحة في Xodo', 1100);
-    }, 500);
-  };
-
-  const handleRootPointerMoveCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
-    if (!holdXodoTimerRef.current || !holdStartPosRef.current) return;
-    if (!ev.ctrlKey) {
-      cancelCtrlHoldXodo();
-      return;
-    }
-    const dx = ev.clientX - holdStartPosRef.current.x;
-    const dy = ev.clientY - holdStartPosRef.current.y;
-    if (dx * dx + dy * dy > 144) {
-      cancelCtrlHoldXodo();
-    }
-  };
-
   return (
-    <div
-      onPointerDownCapture={handleRootPointerDownCapture}
-      onPointerMoveCapture={handleRootPointerMoveCapture}
-      onPointerUpCapture={cancelCtrlHoldXodo}
-      onPointerCancelCapture={cancelCtrlHoldXodo}
-      className={`${dragRegionClass} w-full h-full p-1`}
-    >
+    <div className={`${dragRegionClass} w-full h-full p-1`}>
       <div className="relative w-full h-full rounded-2xl text-[#1B150E] flex flex-col overflow-hidden">
         {/* Layer 1: Background Parchment & Frame (controlled cleanly by pageOpacity) */}
         <div
@@ -1218,38 +1137,6 @@ export default function TrackerMushafView() {
                 }`}
               >
                 <Compass size={13} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void window.correctorAPI?.trackerOpenReplay?.()}
-                title="إسماع الطالب (G3)"
-                className="p-1 rounded-md bg-[#FDF9EE]/80 hover:bg-white border border-[#B89452]/45 text-[#7C5613] transition-colors shrink-0"
-              >
-                <AudioLines size={13} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void window.correctorAPI?.trackerOpenInXodo?.(pos?.page || displayedPage)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  const nextMirror = !autoMirrorXodo;
-                  setAutoMirrorXodo(nextMirror);
-                  lastAutoMirroredPageRef.current = nextMirror ? (pos?.page || displayedPage) : 0;
-                  showToast(nextMirror ? 'مزامنة Xodo التلقائية: مفعّلة' : 'مزامنة Xodo التلقائية: متوقفة', 1250);
-                }}
-                title="فتح في Xodo (أو Ctrl+ضغطة نصف ثانية) | كليك يمين: مزامنة تلقائية"
-                className={`relative p-1 rounded-md border transition-colors shrink-0 ${
-                  autoMirrorXodo
-                    ? 'bg-emerald-700/15 hover:bg-emerald-700/25 border-emerald-700/45 text-emerald-900'
-                    : 'bg-[#FDF9EE]/80 hover:bg-white border-[#B89452]/45 text-[#7C5613]'
-                }`}
-              >
-                <ExternalLink size={13} />
-                {autoMirrorXodo && (
-                  <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-600 border border-white" />
-                )}
               </button>
 
               <button
@@ -1511,10 +1398,6 @@ export default function TrackerMushafView() {
                                 <span
                                   key={`w_${ln.l}_${flatIdx}_${idx}`}
                                   onClick={(ev) => {
-                                    if (suppressNextWordClickRef.current) {
-                                      ev.stopPropagation();
-                                      return;
-                                    }
                                     if (isActiveLine && canAcceptOffTrackJump) {
                                       ev.stopPropagation();
                                       acceptOffTrackJump();
