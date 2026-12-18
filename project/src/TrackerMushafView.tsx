@@ -909,7 +909,7 @@ export default function TrackerMushafView() {
     };
   }, [activeLineNumber, lineLayouts, boxWidth, boxHeight, mushafLines, displayedPage, fontLoadedTick]);
 
-  const startCornerResize = useCallback((corner: 'bottom-left' | 'bottom-right', ev: React.PointerEvent<HTMLDivElement>) => {
+  const startCornerResize = useCallback((corner: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right', ev: React.PointerEvent<HTMLDivElement>) => {
     ev.preventDefault();
     ev.stopPropagation();
     const targetEl = ev.currentTarget;
@@ -1623,7 +1623,23 @@ export default function TrackerMushafView() {
           </div>
         </div>
 
-        {/* Easy 22x22 Corner Resize Handles (preserve Mushaf aspect ratio smoothly) */}
+        {/* Easy Corner Resize Handles on All 4 Corners (preserve Mushaf aspect ratio smoothly) */}
+        <div
+          onPointerDown={(e) => startCornerResize('top-right', e)}
+          title="اسحب لتغيير الحجم"
+          style={{ opacity: chromeOpacity }}
+          className="hud-no-drag group absolute top-0 right-0 z-30 w-4 h-4 cursor-nesw-resize flex items-start justify-end p-0.5"
+        >
+          <span className="block w-2.5 h-2.5 border-r-2 border-t-2 border-[#8A6520]/45 group-hover:border-[#8A6520] rounded-tr transition-colors" />
+        </div>
+        <div
+          onPointerDown={(e) => startCornerResize('top-left', e)}
+          title="اسحب لتغيير الحجم"
+          style={{ opacity: chromeOpacity }}
+          className="hud-no-drag group absolute top-0 left-0 z-30 w-4 h-4 cursor-nwse-resize flex items-start justify-start p-0.5"
+        >
+          <span className="block w-2.5 h-2.5 border-l-2 border-t-2 border-[#8A6520]/45 group-hover:border-[#8A6520] rounded-tl transition-colors" />
+        </div>
         <div
           onPointerDown={(e) => startCornerResize('bottom-right', e)}
           title="اسحب لتغيير الحجم"

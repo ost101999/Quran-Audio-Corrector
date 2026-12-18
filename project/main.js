@@ -1584,11 +1584,16 @@ ipcMain.handle('tracker:resize-start', (_event, { corner = 'bottom-right' } = {}
     if (!trackerWindow || trackerWindow.isDestroyed()) return { ok: false };
     const b = trackerWindow.getBounds();
     const area = (screen.getDisplayMatching(b)?.workArea) || screen.getPrimaryDisplay().workArea;
+    const validCorner = ['top-left', 'top-right', 'bottom-left', 'bottom-right'].includes(corner)
+        ? corner
+        : 'bottom-right';
+    const isLeft = validCorner.endsWith('left');
+    const isTop = validCorner.startsWith('top');
     trackerResizeSession = {
-        corner: corner === 'bottom-left' ? 'bottom-left' : 'bottom-right',
+        corner: validCorner,
         area,
-        anchorX: corner === 'bottom-left' ? (b.x + b.width) : b.x,
-        anchorY: b.y,
+        anchorX: isLeft ? (b.x + b.width) : b.x,
+        anchorY: isTop ? (b.y + b.height) : b.y,
     };
     try { trackerWindow.setAspectRatio(0); } catch { /* ignore */ }
     return { ok: true };
@@ -1597,24 +1602,28 @@ ipcMain.handle('tracker:resize-start', (_event, { corner = 'bottom-right' } = {}
 ipcMain.on('tracker:resize-move', () => {
     if (!trackerResizeSession || !trackerWindow || trackerWindow.isDestroyed()) return;
     const { corner, area, anchorX, anchorY } = trackerResizeSession;
+    const isLeft = corner.endsWith('left');
+    const isTop = corner.startsWith('top');
     const cursor = screen.getCursorScreenPoint();
-    const rawW = corner === 'bottom-left' ? (anchorX - cursor.x) : (cursor.x - anchorX);
-    const rawH = cursor.y - anchorY;
+    const rawW = isLeft ? (anchorX - cursor.x) : (cursor.x - anchorX);
+    const rawH = isTop ? (anchorY - cursor.y) : (cursor.y - anchorY);
     const desiredW = Math.max(rawW, rawH * TRACKER_ASPECT_RATIO);
 
     const maxByArea = Math.min(area.width - 16, Math.round((area.height - 16) * TRACKER_ASPECT_RATIO));
-    const maxByAnchorX = corner === 'bottom-left'
+    const maxByAnchorX = isLeft
         ? (anchorX - area.x)
         : (area.x + area.width - anchorX);
-    const maxByAnchorY = Math.round((area.y + area.height - anchorY) * TRACKER_ASPECT_RATIO);
+    const maxByAnchorY = Math.round((isTop ? (anchorY - area.y) : (area.y + area.height - anchorY)) * TRACKER_ASPECT_RATIO);
     const maxW = Math.max(320, Math.min(maxByArea, maxByAnchorX, maxByAnchorY));
     const clampedW = Math.max(320, Math.min(Math.round(desiredW), maxW));
     const clampedH = Math.round(clampedW / TRACKER_ASPECT_RATIO);
 
-    const nextX = corner === 'bottom-left'
+    const nextX = isLeft
         ? Math.max(area.x, anchorX - clampedW)
         : Math.min(anchorX, area.x + area.width - clampedW);
-    const nextY = Math.max(area.y, Math.min(anchorY, area.y + area.height - clampedH));
+    const nextY = isTop
+        ? Math.max(area.y, anchorY - clampedH)
+        : Math.min(anchorY, area.y + area.height - clampedH);
     trackerWindow.setBounds({ x: nextX, y: nextY, width: clampedW, height: clampedH });
 });
 

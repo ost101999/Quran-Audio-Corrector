@@ -72,7 +72,7 @@ declare global {
       onTrackerClickThroughChanged?: (cb: (enabled: boolean) => void) => () => void;
       onTrackerSummoned?: (cb: () => void) => () => void;
       trackerSetSize?: (bounds: { width: number; anchorRight?: boolean }) => Promise<{ ok: boolean; width?: number; height?: number }>;
-      trackerResizeStart?: (payload: { corner: 'bottom-left' | 'bottom-right' }) => Promise<{ ok: boolean }>;
+      trackerResizeStart?: (payload: { corner: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' }) => Promise<{ ok: boolean }>;
       trackerResizeMove?: () => void;
       trackerResizeEnd?: () => Promise<{ ok: boolean }>;
       sendTrackerFallbackAudio?: (pcmBytes: Uint8Array) => void;
