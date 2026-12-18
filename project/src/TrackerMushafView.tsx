@@ -134,7 +134,8 @@ function computePdfLineBand(
   layoutKind: 'mushaf620' | 'mushaf604',
   stdPage: number,
   lineNum: number,
-  imgHeight: number
+  imgHeight: number,
+  lineHeightMultiplier = 5
 ) {
   const { topFrac, botFrac, startL, count } = getPdfLineGridSpec(layoutKind, stdPage);
   const idx = Math.max(0, Math.min(count - 1, lineNum - startL));
@@ -142,7 +143,7 @@ function computePdfLineBand(
   const centerFrac = topFrac + (idx + 0.5) * lineFracH;
   const lineH = Math.max(14, lineFracH * imgHeight);
   const centerY = centerFrac * imgHeight;
-  const bandHeight = Math.round(lineH * 3.35);
+  const bandHeight = Math.round(lineH * lineHeightMultiplier);
   const bandTop = Math.round(centerY - bandHeight / 2);
   return { centerY, lineH, bandTop, bandHeight };
 }
@@ -823,13 +824,20 @@ export default function TrackerMushafView() {
     ) {
       return { visible: false, bandTop: 0, bandHeight: 36 };
     }
-    const band = computePdfLineBand(pdfPageData.layoutKind, displayedPage, activeLineNumber, pdfImgRect.height);
+    const heightMultiplier = pageOpacity < 0.5 ? 10 : 5;
+    const band = computePdfLineBand(
+      pdfPageData.layoutKind,
+      displayedPage,
+      activeLineNumber,
+      pdfImgRect.height,
+      heightMultiplier
+    );
     return {
       visible: true,
       bandTop: band.bandTop,
       bandHeight: band.bandHeight,
     };
-  }, [isPdfDisplayActive, pdfPageData, pdfImgRect, isLocked, isPeeking, pos, displayedPage, activeLineNumber]);
+  }, [isPdfDisplayActive, pdfPageData, pdfImgRect, isLocked, isPeeking, pos, displayedPage, activeLineNumber, pageOpacity]);
 
   const handlePdfStageClick = useCallback((ev: React.MouseEvent<HTMLDivElement>) => {
     if (!pdfImgRect || !pdfPageData) return;
