@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Eye,
   FileText,
-  GripVertical,
   Loader2,
   MousePointerClick,
   X,
@@ -1013,7 +1012,7 @@ export default function TrackerMushafView() {
         {opacityToast && (
           <div
             style={{ fontFamily: DIGITS_FONT_FAMILY }}
-            className="pointer-events-none absolute top-11 left-1/2 -translate-x-1/2 z-30 px-2.5 py-0.5 rounded-full bg-[#3B2A10]/90 text-[#FBF5E6] text-xs font-bold shadow-md"
+            className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-30 px-2.5 py-0.5 rounded-full bg-[#3B2A10]/90 text-[#FBF5E6] text-xs font-bold shadow-md"
           >
             {opacityToast}
           </div>
@@ -1025,13 +1024,12 @@ export default function TrackerMushafView() {
           <div
             dir="rtl"
             style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
-            className={`${dragRegionClass} hover:!opacity-100 shrink-0 h-10 px-2.5 bg-gradient-to-b from-[#EAD9B1]/95 to-[#EFE2C1]/92 border-b border-[#B89452]/45 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 ${
+            className={`${dragRegionClass} hover:!opacity-100 shrink-0 h-14 px-6 bg-gradient-to-b from-[#EAD9B1]/95 to-[#EFE2C1]/92 border-b border-[#B89452]/45 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 ${
               isClickThrough ? 'cursor-default' : 'cursor-grab'
             }`}
           >
-            {/* Right Group: Drag Grip + Live Status + Surah Picker */}
+            {/* Right Group: Live Status + Surah Picker */}
             <div className="flex items-center justify-start gap-1.5 min-w-0">
-              <GripVertical size={14} className="text-[#8A6520]/70 shrink-0" />
               <button
                 type="button"
                 onClick={canAcceptOffTrackJump ? acceptOffTrackJump : triggerAutoDetect}
@@ -1167,15 +1165,6 @@ export default function TrackerMushafView() {
                   <Eye size={13} />
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => void window.correctorAPI?.trackerToggle?.()}
-                title="إغلاق"
-                className="hud-no-drag p-1.5 rounded-lg hover:bg-[#B89452]/20 text-[#5C4520] hover:text-[#1B150E] transition-colors shrink-0"
-              >
-                <X size={14} />
-              </button>
             </div>
           </div>
 
@@ -1566,7 +1555,7 @@ export default function TrackerMushafView() {
                   transition: 'opacity 300ms ease',
                 }}
                 title={`أول الصفحة ${nextPagePreview.page}${nextPagePreview.surahName ? ` — سورة ${nextPagePreview.surahName}` : ''}`}
-                className="pointer-events-none absolute left-7 top-1/2 -translate-y-1/2 max-w-[210px] truncate text-[17px] leading-none text-[#2B1B06] select-none flex items-center gap-1.5"
+                className="pointer-events-none absolute left-8 top-1/2 -translate-y-1/2 max-w-[210px] truncate text-[17px] leading-none text-[#2B1B06] select-none flex items-center gap-1.5"
               >
                 <span>{formatUthmaniForKfgqpc(nextPagePreview.wordsText)}</span>
                 <span className="text-[#8A6520] text-[12px] font-sans">←</span>
