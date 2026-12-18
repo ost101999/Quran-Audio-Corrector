@@ -210,13 +210,14 @@ export default function TrackerMushafView() {
   const [interactiveOverride, setInteractiveOverride] = useState<boolean>(false);
   const [explicitClickThrough, setExplicitClickThrough] = useState<boolean>(false);
   const [opacityToast, setOpacityToast] = useState<string | null>(null);
-  const [boxWidth, setBoxWidth] = useState<number>(380);
-  const [boxHeight, setBoxHeight] = useState<number>(540);
+  const [boxWidth, setBoxWidth] = useState<number>(() => Math.max(300, (window.innerWidth || 808) - 40));
+  const [boxHeight, setBoxHeight] = useState<number>(() => Math.max(400, (window.innerHeight || 1265) - 130));
   const [fontLoadedTick, setFontLoadedTick] = useState<number>(0);
   const [lineLayouts, setLineLayouts] = useState<Record<number, LineLayoutInfo>>({});
   const [nextPagePreview, setNextPagePreview] = useState<NextPagePreview | null>(null);
   const [viewMode, setViewMode] = useState<'pdf' | 'digital'>('pdf');
   const [pdfPageData, setPdfPageData] = useState<PdfPageData | null>(null);
+  const [pdfInitialChecked, setPdfInitialChecked] = useState<boolean>(false);
   const [pdfImgRect, setPdfImgRect] = useState<PdfImgRect | null>(null);
   const [bandRect, setBandRect] = useState<{ top: number; height: number; visible: boolean }>({
     top: 0,
@@ -523,12 +524,15 @@ export default function TrackerMushafView() {
           pdfCacheRef.current.set(`${resolvedSource}|${pageNum}`, item);
         }
         setPdfPageData(item);
+        setPdfInitialChecked(true);
       } else {
         setPdfPageData(null);
+        setPdfInitialChecked(true);
       }
     } catch {
       if (pdfReqSeqRef.current === seq) {
         setPdfPageData(null);
+        setPdfInitialChecked(true);
       }
     }
   }, [studentPdfPath]);
@@ -1197,7 +1201,9 @@ export default function TrackerMushafView() {
                   </div>
                 )}
 
-                {isPdfDisplayActive && pdfPageData ? (
+                {viewMode === 'pdf' && !pdfPageData && !pdfInitialChecked ? (
+                  <div className="flex-1 min-h-0" />
+                ) : isPdfDisplayActive && pdfPageData ? (
                   <div
                     ref={pdfContainerRef}
                     className="hud-no-drag relative flex-1 min-h-0 w-full h-full overflow-hidden select-none"

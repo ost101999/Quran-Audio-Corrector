@@ -718,6 +718,8 @@ function ensureTrackerWindow() {
         title: 'متتبع التسميع',
         icon: path.join(__dirname, '.icons', process.platform === 'win32' ? 'app-icon.ico' : 'app-icon.png'),
         frame: false,
+        thickFrame: false,
+        useContentSize: false,
         transparent: true,
         alwaysOnTop: true,
         resizable: true,
@@ -735,7 +737,6 @@ function ensureTrackerWindow() {
     trackerWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     if (process.platform === 'darwin') trackerWindow.setAlwaysOnTop(true, 'floating');
     else trackerWindow.setAlwaysOnTop(true, 'screen-saver');
-    trackerWindow.setAspectRatio(TRACKER_ASPECT_RATIO);
 
     const saveTrackerBounds = () => {
         if (!trackerWindow || trackerWindow.isDestroyed()) return;
@@ -784,18 +785,20 @@ function showTrackerWindowInactive() {
         revealed = true;
         if (win.isMinimized()) win.restore();
         win.setSkipTaskbar(true);
-        win.showInactive();
         if (process.platform === 'darwin') win.setAlwaysOnTop(true, 'floating');
         else win.setAlwaysOnTop(true, 'screen-saver');
-        if (typeof win.moveTop === 'function') win.moveTop();
-        if (!win.isVisible()) win.show();
+        if (win.isVisible()) {
+            if (typeof win.moveTop === 'function') win.moveTop();
+        } else {
+            win.showInactive();
+            if (typeof win.moveTop === 'function') win.moveTop();
+        }
         if (!win.webContents.isDestroyed()) {
             win.webContents.send('tracker:summoned');
         }
     };
     if (win.webContents.isLoading()) {
         win.once('ready-to-show', reveal);
-        win.webContents.once('did-finish-load', reveal);
     } else {
         reveal();
     }
@@ -1601,9 +1604,6 @@ ipcMain.on('tracker:resize-move', () => {
 
 ipcMain.handle('tracker:resize-end', () => {
     trackerResizeSession = null;
-    if (trackerWindow && !trackerWindow.isDestroyed()) {
-        try { trackerWindow.setAspectRatio(TRACKER_ASPECT_RATIO); } catch { /* ignore */ }
-    }
     return { ok: true };
 });
 
