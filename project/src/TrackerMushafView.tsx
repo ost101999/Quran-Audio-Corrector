@@ -3,7 +3,6 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
-  Compass,
   Eye,
   FileText,
   GripVertical,
@@ -712,6 +711,12 @@ export default function TrackerMushafView() {
     void window.correctorAPI?.trackerJumpToWord?.(pos.offTrackTargetIdx);
   }, [canAcceptOffTrackJump, pos?.offTrackTargetIdx, cancelPeek]);
 
+  const triggerAutoDetect = useCallback(() => {
+    cancelPeek(false);
+    void window.correctorAPI?.trackerSetAuto?.();
+    showToast('إعادة التتبع التلقائي', 950);
+  }, [cancelPeek, showToast]);
+
   // Map active cursor word -> entire active line number so transition glides line-by-line
   const activeLineNumber = useMemo(() => {
     if (!isLocked || isPeeking || !pos || pos.page !== displayedPage || mushafLines.length === 0) {
@@ -982,71 +987,54 @@ export default function TrackerMushafView() {
             {/* Right Group: Drag Grip + Live Status + Surah Picker */}
             <div className="flex items-center justify-start gap-1.5 min-w-0">
               <GripVertical size={14} className="text-[#8A6520]/70 shrink-0" />
-              <span
-                onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
-                title={canAcceptOffTrackJump ? 'انقر للانتقال للمكان الجديد' : undefined}
-                className={`w-2 h-2 rounded-full shrink-0 transition-all duration-200 ${statusDotClass} ${
-                  canAcceptOffTrackJump ? 'hud-no-drag cursor-pointer hover:scale-150' : ''
-                }`}
-              />
-              {isLoadingModel && (
-                <span className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-[#7C5613] border border-amber-600/30 shrink-0">
-                  <Loader2 size={10} className="animate-spin" />
-                  <span>{asr?.state === 'downloading' ? 'تحميل' : 'تجهيز'}</span>
-                </span>
-              )}
-              {!isLoadingModel && isOffTrack && (
-                <button
-                  type="button"
-                  onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
-                  title={lastHeardHint ? `اضغط للانتقال إلى موضع الطالب\n${lastHeardHint}` : 'اضغط للانتقال إلى موضع الطالب'}
-                  className={`hud-no-drag text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600/15 text-rose-800 border border-rose-600/35 shrink-0 whitespace-nowrap ${
-                    canAcceptOffTrackJump ? 'cursor-pointer hover:bg-rose-600/25' : ''
-                  }`}
-                >
-                  {offTrackPageNum ? `خارج المسار — ص ${toHindiDigits(offTrackPageNum)}` : 'خارج المسار'}
-                </button>
-              )}
-              {!isLoadingModel && !isOffTrack && isReady && isPeeking && (
-                <span
-                  title={lastHeardHint}
-                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-[#7C5613] border border-amber-600/30 shrink-0 whitespace-nowrap"
-                >
-                  تصفح
-                </span>
-              )}
-              {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && isResyncing && (
-                <span
-                  title={lastHeardHint}
-                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-[#7C5613] border border-amber-600/35 animate-pulse shrink-0 whitespace-nowrap"
-                >
-                  يعيد المزامنة...
-                </span>
-              )}
-              {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && waitingForSpeech && (
-                <span
-                  title={lastHeardHint}
-                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-[#7C5613] border border-amber-600/25 shrink-0 whitespace-nowrap"
-                >
-                  بانتظار الصوت
-                </span>
-              )}
-              {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && !waitingForSpeech && (
-                <span
-                  title={lastHeardHint}
-                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 shrink-0"
-                >
-                  يتتبع
-                </span>
-              )}
-              {!isLoadingModel && !isOffTrack && isReady && !isPeeking && (!isLocked || activeLineNumber === null) && (
-                <span
-                  title={lastHeardHint}
-                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 text-emerald-900 border border-emerald-700/30 animate-pulse shrink-0 whitespace-nowrap"
-                >
-                  جاري الاستماع...
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={canAcceptOffTrackJump ? acceptOffTrackJump : triggerAutoDetect}
+                title={
+                  canAcceptOffTrackJump
+                    ? (lastHeardHint ? `اضغط للانتقال إلى موضع الطالب\n${lastHeardHint}` : 'اضغط للانتقال إلى موضع الطالب')
+                    : (lastHeardHint ? `انقر لإعادة التتبع التلقائي\n${lastHeardHint}` : 'انقر لإعادة التتبع التلقائي')
+                }
+                className="hud-no-drag flex items-center gap-1.5 shrink-0 cursor-pointer group"
+              >
+                <span className={`w-2 h-2 rounded-full shrink-0 transition-transform duration-200 group-hover:scale-125 ${statusDotClass}`} />
+                {isLoadingModel && (
+                  <span className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-[#7C5613] border border-amber-600/30 shrink-0">
+                    <Loader2 size={10} className="animate-spin" />
+                    <span>{asr?.state === 'downloading' ? 'تحميل' : 'تجهيز'}</span>
+                  </span>
+                )}
+                {!isLoadingModel && isOffTrack && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600/15 group-hover:bg-rose-600/25 text-rose-800 border border-rose-600/35 shrink-0 whitespace-nowrap transition-colors">
+                    {offTrackPageNum ? `خارج المسار — ص ${toHindiDigits(offTrackPageNum)}` : 'خارج المسار'}
+                  </span>
+                )}
+                {!isLoadingModel && !isOffTrack && isReady && isPeeking && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 group-hover:bg-amber-500/30 text-[#7C5613] border border-amber-600/30 shrink-0 whitespace-nowrap transition-colors">
+                    تصفح
+                  </span>
+                )}
+                {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && isResyncing && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 group-hover:bg-amber-500/30 text-[#7C5613] border border-amber-600/35 animate-pulse shrink-0 whitespace-nowrap transition-colors">
+                    يعيد المزامنة...
+                  </span>
+                )}
+                {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && waitingForSpeech && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 group-hover:bg-amber-500/25 text-[#7C5613] border border-amber-600/25 shrink-0 whitespace-nowrap transition-colors">
+                    بانتظار الصوت
+                  </span>
+                )}
+                {!isLoadingModel && !isOffTrack && isReady && !isPeeking && isLocked && activeLineNumber !== null && !isResyncing && !waitingForSpeech && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 group-hover:bg-emerald-700/25 text-emerald-900 border border-emerald-700/30 shrink-0 transition-colors">
+                    يتتبع
+                  </span>
+                )}
+                {!isLoadingModel && !isOffTrack && isReady && !isPeeking && (!isLocked || activeLineNumber === null) && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-700/15 group-hover:bg-emerald-700/25 text-emerald-900 border border-emerald-700/30 animate-pulse shrink-0 whitespace-nowrap transition-colors">
+                    جاري الاستماع...
+                  </span>
+                )}
+              </button>
 
               <select
                 value={currentSurah}
@@ -1083,24 +1071,6 @@ export default function TrackerMushafView() {
 
             {/* Left Group: Action Controls */}
             <div className="hud-no-drag flex items-center justify-end gap-1 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  cancelPeek(false);
-                  void window.correctorAPI?.trackerSetAuto?.();
-                }}
-                title="تتبع تلقائي"
-                className={`p-1.5 rounded-lg transition-colors shrink-0 border ${
-                  !isLocked
-                    ? 'bg-emerald-700/25 text-emerald-950 border-emerald-700/55 animate-pulse'
-                    : isReady
-                      ? 'bg-emerald-700/15 hover:bg-emerald-700/25 text-emerald-900 border-emerald-700/35'
-                      : 'bg-[#FDF9EE]/80 hover:bg-white text-[#5C4520] border-[#B89452]/40'
-                }`}
-              >
-                <Compass size={13} />
-              </button>
-
               <button
                 type="button"
                 onClick={() => {
