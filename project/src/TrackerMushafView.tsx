@@ -851,47 +851,44 @@ export default function TrackerMushafView() {
   const startCornerResize = useCallback((corner: 'bottom-left' | 'bottom-right', ev: React.PointerEvent<HTMLDivElement>) => {
     ev.preventDefault();
     ev.stopPropagation();
-    const startX = ev.screenX;
-    const startY = ev.screenY;
-    const startW = window.outerWidth || 460;
-    const ratio = 460 / 720;
+    const targetEl = ev.currentTarget;
+    try { targetEl.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
     let rafId: number | null = null;
-    let latestW = startW;
+    let ended = false;
+
+    void window.correctorAPI?.trackerResizeStart?.({ corner });
 
     const flush = () => {
       rafId = null;
-      void window.correctorAPI?.trackerSetSize?.({
-        width: latestW,
-        anchorRight: corner === 'bottom-left',
-      });
+      if (!ended) {
+        window.correctorAPI?.trackerResizeMove?.();
+      }
     };
 
-    const onMove = (me: PointerEvent) => {
-      const dx = me.screenX - startX;
-      const dy = me.screenY - startY;
-      const deltaW =
-        Math.abs(dx) >= Math.abs(dy)
-          ? corner === 'bottom-right'
-            ? dx
-            : -dx
-          : Math.round(dy * ratio);
-      latestW = Math.round(startW + deltaW);
+    const onMove = () => {
+      if (ended) return;
       if (rafId === null) {
         rafId = window.requestAnimationFrame(flush);
       }
     };
 
     const onUp = () => {
+      if (ended) return;
+      ended = true;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
+        rafId = null;
       }
-      flush();
+      try { targetEl.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+      void window.correctorAPI?.trackerResizeEnd?.();
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }, []);
 
   const statusDotClass = isOffTrack

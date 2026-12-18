@@ -680,12 +680,17 @@ function applyTrackerClickThrough(enabled, notifyRenderer = false) {
     }
 }
 
+const TRACKER_ASPECT_RATIO = 460 / 720;
+let trackerResizeSession = null;
+
 function ensureTrackerWindow() {
     if (trackerWindow && !trackerWindow.isDestroyed()) return trackerWindow;
 
     const primary = screen.getPrimaryDisplay().workArea;
-    const width = Math.max(360, Math.min(460, primary.width - 40));
-    const height = Math.max(520, Math.min(720, primary.height - 40));
+    const maxH = Math.max(480, Math.min(720, primary.height - 40));
+    const maxW = Math.max(320, Math.min(460, primary.width - 40));
+    const width = Math.max(320, Math.min(maxW, Math.round(maxH * TRACKER_ASPECT_RATIO)));
+    const height = Math.round(width / TRACKER_ASPECT_RATIO);
     const defaultX = primary.x + 16;
     const defaultY = primary.y + Math.round((primary.height - height) / 2);
     const pos = clampHudCoordinates(
@@ -722,7 +727,7 @@ function ensureTrackerWindow() {
     trackerWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     if (process.platform === 'darwin') trackerWindow.setAlwaysOnTop(true, 'floating');
     else trackerWindow.setAlwaysOnTop(true, 'screen-saver');
-    trackerWindow.setAspectRatio(width / height);
+    trackerWindow.setAspectRatio(TRACKER_ASPECT_RATIO);
 
     const saveTrackerBounds = () => {
         if (!trackerWindow || trackerWindow.isDestroyed()) return;
@@ -1532,17 +1537,62 @@ ipcMain.handle('tracker:open-in-xodo', async (_event, pageNum, opts = {}) => {
     }
 });
 
+ipcMain.handle('tracker:resize-start', (_event, { corner = 'bottom-right' } = {}) => {
+    if (!trackerWindow || trackerWindow.isDestroyed()) return { ok: false };
+    const b = trackerWindow.getBounds();
+    const area = (screen.getDisplayMatching(b)?.workArea) || screen.getPrimaryDisplay().workArea;
+    trackerResizeSession = {
+        corner: corner === 'bottom-left' ? 'bottom-left' : 'bottom-right',
+        area,
+        anchorX: corner === 'bottom-left' ? (b.x + b.width) : b.x,
+        anchorY: b.y,
+    };
+    try { trackerWindow.setAspectRatio(0); } catch { /* ignore */ }
+    return { ok: true };
+});
+
+ipcMain.on('tracker:resize-move', () => {
+    if (!trackerResizeSession || !trackerWindow || trackerWindow.isDestroyed()) return;
+    const { corner, area, anchorX, anchorY } = trackerResizeSession;
+    const cursor = screen.getCursorScreenPoint();
+    const rawW = corner === 'bottom-left' ? (anchorX - cursor.x) : (cursor.x - anchorX);
+    const rawH = cursor.y - anchorY;
+    const desiredW = Math.max(rawW, rawH * TRACKER_ASPECT_RATIO);
+
+    const maxByArea = Math.min(area.width - 16, Math.round((area.height - 16) * TRACKER_ASPECT_RATIO));
+    const maxByAnchorX = corner === 'bottom-left'
+        ? (anchorX - area.x)
+        : (area.x + area.width - anchorX);
+    const maxByAnchorY = Math.round((area.y + area.height - anchorY) * TRACKER_ASPECT_RATIO);
+    const maxW = Math.max(320, Math.min(maxByArea, maxByAnchorX, maxByAnchorY));
+    const clampedW = Math.max(320, Math.min(Math.round(desiredW), maxW));
+    const clampedH = Math.round(clampedW / TRACKER_ASPECT_RATIO);
+
+    const nextX = corner === 'bottom-left'
+        ? Math.max(area.x, anchorX - clampedW)
+        : Math.min(anchorX, area.x + area.width - clampedW);
+    const nextY = Math.max(area.y, Math.min(anchorY, area.y + area.height - clampedH));
+    trackerWindow.setBounds({ x: nextX, y: nextY, width: clampedW, height: clampedH });
+});
+
+ipcMain.handle('tracker:resize-end', () => {
+    trackerResizeSession = null;
+    if (trackerWindow && !trackerWindow.isDestroyed()) {
+        try { trackerWindow.setAspectRatio(TRACKER_ASPECT_RATIO); } catch { /* ignore */ }
+    }
+    return { ok: true };
+});
+
 ipcMain.handle('tracker:set-size', (_event, { width, anchorRight } = {}) => {
     if (!trackerWindow || trackerWindow.isDestroyed()) return { ok: false };
-    const ratio = 460 / 720;
-    const primary = screen.getPrimaryDisplay().workArea;
-    const maxW = Math.min(primary.width - 20, Math.round((primary.height - 20) * ratio));
-    const clampedW = Math.max(320, Math.min(Math.round(Number(width) || 460), maxW));
-    const clampedH = Math.round(clampedW / ratio);
     const b = trackerWindow.getBounds();
+    const area = (screen.getDisplayMatching(b)?.workArea) || screen.getPrimaryDisplay().workArea;
+    const maxW = Math.min(area.width - 20, Math.round((area.height - 20) * TRACKER_ASPECT_RATIO));
+    const clampedW = Math.max(320, Math.min(Math.round(Number(width) || 460), maxW));
+    const clampedH = Math.round(clampedW / TRACKER_ASPECT_RATIO);
     let nextX = anchorRight ? (b.x + b.width - clampedW) : b.x;
-    nextX = Math.max(primary.x, Math.min(nextX, primary.x + primary.width - clampedW));
-    const nextY = Math.max(primary.y, Math.min(b.y, primary.y + primary.height - clampedH));
+    nextX = Math.max(area.x, Math.min(nextX, area.x + area.width - clampedW));
+    const nextY = Math.max(area.y, Math.min(b.y, area.y + area.height - clampedH));
     trackerWindow.setBounds({ x: nextX, y: nextY, width: clampedW, height: clampedH });
     return { ok: true, width: clampedW, height: clampedH };
 });

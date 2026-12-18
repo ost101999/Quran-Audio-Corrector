@@ -4,9 +4,8 @@ const { pathToFileURL } = require('node:url');
 const { isSupported620Pdf } = require('./mushaf-crop-data');
 const { resolveLatestPdfCopyForReading } = require('./session-store');
 
-const DEFAULT_SCALE = 2.1;
-const DEFAULT_WEBP_QUALITY = 0.9;
-const MAX_CACHE = 14;
+const DEFAULT_SCALE = 3.0;
+const MAX_CACHE = 10;
 
 function clamp(n, lo, hi) {
     return Math.max(lo, Math.min(hi, n));
@@ -156,7 +155,6 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
             stdPage: clamp(Math.trunc(Number(stdPage) || 1), 1, 604),
             scale: Number(scale) || DEFAULT_SCALE,
             pageOffset: Number.isFinite(Number(pageOffset)) ? Math.trunc(Number(pageOffset)) : 0,
-            quality: DEFAULT_WEBP_QUALITY,
         };
 
         return win.webContents.executeJavaScript(`
@@ -209,10 +207,7 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
                     try { page.cleanup(); } catch {}
                 }
 
-                let imageDataUrl = canvas.toDataURL('image/webp', req.quality);
-                if (!imageDataUrl || !imageDataUrl.startsWith('data:image/webp')) {
-                    imageDataUrl = canvas.toDataURL('image/jpeg', 0.90);
-                }
+                const imageDataUrl = canvas.toDataURL('image/png');
 
                 return {
                     ok: true,

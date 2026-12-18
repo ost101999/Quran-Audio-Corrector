@@ -51,6 +51,9 @@ contextBridge.exposeInMainWorld('correctorAPI', {
         return () => ipcRenderer.removeListener('tracker:click-through-changed', handler);
     },
     trackerSetSize: (bounds) => ipcRenderer.invoke('tracker:set-size', bounds),
+    trackerResizeStart: (payload) => ipcRenderer.invoke('tracker:resize-start', payload),
+    trackerResizeMove: () => ipcRenderer.send('tracker:resize-move'),
+    trackerResizeEnd: () => ipcRenderer.invoke('tracker:resize-end'),
     sendTrackerFallbackAudio: (pcmBytes) => ipcRenderer.send('tracker:fallback-audio', pcmBytes),
     onTrackerState: (cb) => {
         const handler = (_event, state) => cb(state);
