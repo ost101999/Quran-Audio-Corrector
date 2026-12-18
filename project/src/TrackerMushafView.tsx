@@ -1562,14 +1562,14 @@ export default function TrackerMushafView() {
               <div
                 style={{
                   fontFamily: MUSHAF_FONT_FAMILY,
-                  opacity: isNearPageEnd ? 0.95 : 0.45,
+                  opacity: isNearPageEnd ? 1 : 0.8,
                   transition: 'opacity 300ms ease',
                 }}
                 title={`أول الصفحة ${nextPagePreview.page}${nextPagePreview.surahName ? ` — سورة ${nextPagePreview.surahName}` : ''}`}
-                className="pointer-events-none absolute right-7 top-1/2 -translate-y-1/2 max-w-[115px] truncate text-[13px] text-[#52390D] select-none flex items-center gap-1"
+                className="pointer-events-none absolute left-7 top-1/2 -translate-y-1/2 max-w-[210px] truncate text-[17px] leading-none text-[#2B1B06] select-none flex items-center gap-1.5"
               >
                 <span>{formatUthmaniForKfgqpc(nextPagePreview.wordsText)}</span>
-                <span className="text-[#8A6520]/80 text-[10px]">←</span>
+                <span className="text-[#8A6520] text-[12px] font-sans">←</span>
               </div>
             )}
 
