@@ -1185,7 +1185,7 @@ export default function TrackerMushafView() {
             {showBookmarksSidebar && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="hud-no-drag absolute inset-y-1 right-1 z-30 w-60 sm:w-64 rounded-xl bg-[#FAF1DA]/96 backdrop-blur-md border border-[#B89452]/65 shadow-2xl flex flex-col overflow-hidden"
+                className="hud-no-drag absolute inset-y-1 left-1 z-30 w-60 sm:w-64 rounded-xl bg-[#FAF1DA]/96 backdrop-blur-md border border-[#B89452]/65 shadow-2xl flex flex-col overflow-hidden"
               >
                 <div className="shrink-0 px-3 py-2 bg-[#EFE2C1]/95 border-b border-[#B89452]/45 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-[#3B2A10] min-w-0">
@@ -1221,10 +1221,12 @@ export default function TrackerMushafView() {
                     </div>
                   ) : (
                     bookmarks.map((bm, idx) => {
-                      const cleanTitle = bm.title.replace(/^[ـ\s\-_=]+|[ـ\s\-_=]+$/g, '').trim();
-                      const isSectionHeader = /^ـ{3,}/.test(bm.title) || /الحفظ|المراجعة|الجديد/.test(cleanTitle);
-                      const displayLabel = cleanTitle || (bm.stdPage ? `صفحة ${bm.stdPage}` : `علامة ${idx + 1}`);
-                      const isCurrent = bm.stdPage != null && bm.stdPage === displayedPage;
+                      const rawTitle = bm.title.trim();
+                      const cleanTitle = rawTitle.replace(/^[ـ\s\-_=]+|[ـ\s\-_=]+$/g, '').trim();
+                      const isBlankBookmark = rawTitle.length === 0;
+                      const isSectionHeader = !isBlankBookmark && (/^ـ{3,}/.test(rawTitle) || /الحفظ|المراجعة|الجديد/.test(cleanTitle));
+                      const displayLabel = isBlankBookmark ? '' : (cleanTitle || rawTitle);
+                      const isCurrent = !isBlankBookmark && bm.stdPage != null && bm.stdPage === displayedPage;
                       return (
                         <button
                           key={`bm_${idx}_${bm.pdfPage ?? 'x'}`}
@@ -1238,20 +1240,22 @@ export default function TrackerMushafView() {
                             showToast(`الانتقال إلى ص ${bm.stdPage}`, 1000);
                           }}
                           style={{ paddingRight: `${10 + Math.min(3, bm.depth) * 12}px` }}
-                          className={`w-full text-right rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 transition-colors ${
+                          className={`w-full text-right rounded-lg px-2.5 min-h-[28px] py-1.5 flex items-center justify-between gap-2 transition-colors ${
                             !bm.stdPage
                               ? 'opacity-50 cursor-default'
-                              : isCurrent
-                                ? 'bg-emerald-700/20 text-emerald-950 border border-emerald-700/40 font-bold cursor-pointer'
-                                : isSectionHeader
-                                  ? 'bg-[#EFE2C1]/85 hover:bg-[#E7D3A3]/90 text-[#6B4A14] border-r-2 border-[#B89452] font-bold cursor-pointer'
-                                  : 'hover:bg-[#EFE2C1]/80 text-[#2F1E06] cursor-pointer'
+                              : isBlankBookmark
+                                ? 'hover:bg-[#EFE2C1]/45 cursor-pointer'
+                                : isCurrent
+                                  ? 'bg-emerald-700/20 text-emerald-950 border border-emerald-700/40 font-bold cursor-pointer'
+                                  : isSectionHeader
+                                    ? 'bg-[#EFE2C1]/85 hover:bg-[#E7D3A3]/90 text-[#6B4A14] border-r-2 border-[#B89452] font-bold cursor-pointer'
+                                    : 'hover:bg-[#EFE2C1]/80 text-[#2F1E06] cursor-pointer'
                           }`}
                         >
                           <span dir="auto" className="text-xs truncate flex-1 min-w-0">
-                            {displayLabel}
+                            {displayLabel || '\u00A0'}
                           </span>
-                          {bm.stdPage != null && (
+                          {!isBlankBookmark && bm.stdPage != null && (
                             <span
                               style={{ fontFamily: DIGITS_FONT_FAMILY }}
                               className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#B89452]/18 text-[#5C4520] tabular-nums"
