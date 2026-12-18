@@ -22,6 +22,29 @@ declare global {
       getTrackerState?: () => Promise<any>;
       getTrackerSurahs?: () => Promise<Array<{ id: number; name: string; ayahCount: number; startPage: number }>>;
       getTrackerPage?: (page: number) => Promise<any>;
+      getTrackerPdfPage?: (payload: { page: number; sourcePdfPath?: string; scale?: number; prefetchAdjacent?: boolean }) => Promise<{
+        ok: boolean;
+        reason?: string;
+        imageDataUrl?: string;
+        width?: number;
+        height?: number;
+        stdPage?: number;
+        pdfPage?: number;
+        totalPdfPages?: number;
+        layoutKind?: 'mushaf620' | 'mushaf604';
+        mtimeMs?: number;
+        size?: number;
+        sourcePdfPath?: string;
+        requestedPdfPath?: string;
+      }>;
+      checkTrackerPdfFreshness?: (payload?: { sourcePdfPath?: string }) => Promise<{
+        ok: boolean;
+        reason?: string;
+        readablePath?: string;
+        sourcePdfPath?: string;
+        mtimeMs?: number;
+        size?: number;
+      }>;
       trackerSetSurah?: (surah: number) => Promise<any>;
       trackerSetPage?: (page: number) => Promise<any>;
       trackerJumpToWord?: (flatIdx: number) => Promise<any>;

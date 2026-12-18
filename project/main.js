@@ -50,6 +50,7 @@ let currentLogicalMode = 'bar';
 let hiddenBeforeReplay = false;
 let studentAudioBridge = null;
 let trackerController = null;
+let trackerPdfRenderer = null;
 let hudCommandServer = null;
 let moveSaveTimer = null;
 let trackerBoundsTimer = null;
@@ -1071,6 +1072,10 @@ app.on('will-quit', () => {
         try { trackerWindow.destroy(); } catch { /* ignore */ }
         trackerWindow = null;
     }
+    if (trackerPdfRenderer) {
+        try { trackerPdfRenderer.dispose(); } catch { /* ignore */ }
+        trackerPdfRenderer = null;
+    }
     if (studentAudioBridge) {
         try { studentAudioBridge.stop(); } catch { /* ignore */ }
         studentAudioBridge = null;
@@ -1275,6 +1280,83 @@ ipcMain.handle('tracker:get-surahs', async () => {
 
 ipcMain.handle('tracker:get-page', async (_event, page) => {
     return trackerController ? trackerController.getPage(page) : null;
+});
+
+function ensureTrackerPdfRenderer() {
+    if (!trackerPdfRenderer) {
+        const mod = loadLiveCore('./core/tracker-pdf-renderer');
+        trackerPdfRenderer = mod.createTrackerPdfRenderer({ BrowserWindow, baseDir: __dirname });
+    }
+    return trackerPdfRenderer;
+}
+
+async function resolveCurrentStudentPdfPath() {
+    const candidates = [
+        trackerController?.getSnapshotState?.()?.student?.sourcePdfPath,
+        lastActiveStudent?.sourcePdfPath,
+        lastKnownDetectedPdf,
+    ];
+    for (const raw of candidates) {
+        const p = String(raw || '').trim();
+        if (p && fs.existsSync(p)) return p;
+    }
+    try {
+        const detected = await Promise.race([
+            detectActivePdfApp(),
+            new Promise(resolve => setTimeout(() => resolve(null), 400)),
+        ]);
+        if (detected) {
+            const store = loadLiveCore('./core/session-store');
+            const match = store.matchWindowTitleToStudent(detected.title, detected.filePath);
+            const resolved = match?.sourcePdfPath || detected.filePath || '';
+            if (resolved && fs.existsSync(resolved)) {
+                lastKnownDetectedPdf = resolved;
+                if (match?.studentName) {
+                    lastActiveStudent = {
+                        id: match.studentId || '',
+                        name: match.studentName,
+                        sourcePdfPath: resolved,
+                    };
+                }
+                return resolved;
+            }
+        }
+    } catch { /* ignore detection fallback failure */ }
+    return '';
+}
+
+ipcMain.handle('tracker:get-pdf-page', async (_event, payload = {}) => {
+    const page = Math.max(1, Math.min(604, Math.trunc(Number(payload?.page) || 1)));
+    const explicitPath = String(payload?.sourcePdfPath || '').trim();
+    const pdfPath = (explicitPath && fs.existsSync(explicitPath))
+        ? explicitPath
+        : await resolveCurrentStudentPdfPath();
+    if (!pdfPath || !fs.existsSync(pdfPath)) {
+        return { ok: false, reason: 'NO_PDF', stdPage: page };
+    }
+    const renderer = ensureTrackerPdfRenderer();
+    const scale = Number(payload?.scale) || undefined;
+    const res = await renderer.renderStdPage(pdfPath, page, { scale });
+    if (res?.ok && payload?.prefetchAdjacent !== false) {
+        renderer.prefetchStdPages(pdfPath, [page + 1, page - 1], { scale });
+    }
+    return {
+        ...res,
+        requestedPdfPath: pdfPath,
+    };
+});
+
+ipcMain.handle('tracker:check-pdf-freshness', async (_event, payload = {}) => {
+    const explicitPath = String(payload?.sourcePdfPath || '').trim();
+    const pdfPath = (explicitPath && fs.existsSync(explicitPath))
+        ? explicitPath
+        : await resolveCurrentStudentPdfPath();
+    if (!pdfPath) return { ok: false, reason: 'NO_PDF' };
+    const renderer = ensureTrackerPdfRenderer();
+    return {
+        ...renderer.getPdfFreshness(pdfPath),
+        sourcePdfPath: pdfPath,
+    };
 });
 
 ipcMain.handle('tracker:set-surah', async (_event, surah) => {

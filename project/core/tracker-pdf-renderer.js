@@ -1,0 +1,360 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { isSupported620Pdf } = require('./mushaf-crop-data');
+const { resolveLatestPdfCopyForReading } = require('./session-store');
+
+const DEFAULT_SCALE = 2.1;
+const DEFAULT_WEBP_QUALITY = 0.9;
+const MAX_CACHE = 14;
+
+function clamp(n, lo, hi) {
+    return Math.max(lo, Math.min(hi, n));
+}
+
+function mapStdPageToPdfPage(stdPage, totalSourcePages, pageOffset = 0) {
+    const p = clamp(Math.trunc(Number(stdPage) || 1), 1, 604);
+    const total = Math.max(1, Math.trunc(Number(totalSourcePages) || 604));
+    const off = Number.isFinite(Number(pageOffset)) ? Math.trunc(Number(pageOffset)) : 0;
+
+    if (isSupported620Pdf(total)) {
+        const extraFront = Math.max(0, total - 620);
+        return clamp(extraFront + (p <= 2 ? 2 : p) + off, 1, total);
+    }
+    if (total === 604) {
+        return clamp(p + off, 1, 604);
+    }
+    if (total === 605) {
+        return clamp(p + 1 + off, 1, 605);
+    }
+    return clamp(p + off, 1, total);
+}
+
+function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname, '..') } = {}) {
+    let offscreenWin = null;
+    let initPromise = null;
+    let disposed = false;
+
+    const lruCache = new Map();
+    const fileSignatures = new Map(); // readablePath -> `${mtimeMs}|${size}`
+    const pendingJobs = new Map(); // cacheKey -> Promise
+    const queue = [];
+    let draining = false;
+
+    const resolvedPdfJs = require.resolve('pdfjs-dist/legacy/build/pdf.mjs').replace('app.asar', 'app.asar.unpacked');
+    const resolvedWorker = require.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs').replace('app.asar', 'app.asar.unpacked');
+    const helperHtmlPath = path.join(baseDir, 'core', 'pdf-render-helper.html').replace('app.asar', 'app.asar.unpacked');
+
+    const touchCache = (key, value) => {
+        if (lruCache.has(key)) lruCache.delete(key);
+        lruCache.set(key, value);
+        while (lruCache.size > MAX_CACHE) {
+            const oldestKey = lruCache.keys().next().value;
+            lruCache.delete(oldestKey);
+        }
+    };
+
+    const evictFileCache = (readablePath) => {
+        const prefix = `${readablePath}|`;
+        for (const k of [...lruCache.keys()]) {
+            if (k.startsWith(prefix)) lruCache.delete(k);
+        }
+    };
+
+    const getPdfFreshness = (sourcePdfPath) => {
+        if (!sourcePdfPath) return { ok: false, reason: 'NO_PDF' };
+        try {
+            const readablePath = resolveLatestPdfCopyForReading(sourcePdfPath);
+            if (!readablePath || !fs.existsSync(readablePath)) {
+                return { ok: false, reason: 'NOT_FOUND' };
+            }
+            const st = fs.statSync(readablePath);
+            return {
+                ok: true,
+                readablePath,
+                mtimeMs: Math.trunc(st.mtimeMs),
+                size: st.size,
+            };
+        } catch (err) {
+            return { ok: false, reason: err?.message || 'STAT_FAILED' };
+        }
+    };
+
+    const resetOffscreenWindow = () => {
+        if (offscreenWin && !offscreenWin.isDestroyed()) {
+            try { offscreenWin.destroy(); } catch { /* ignore */ }
+        }
+        offscreenWin = null;
+        initPromise = null;
+    };
+
+    const ensureOffscreenReady = async () => {
+        if (disposed) throw new Error('Renderer disposed');
+        if (!BrowserWindow) throw new Error('BrowserWindow is required');
+        if (offscreenWin && !offscreenWin.isDestroyed() && initPromise) {
+            await initPromise;
+            return offscreenWin;
+        }
+
+        const win = new BrowserWindow({
+            width: 1100,
+            height: 1500,
+            show: false,
+            webPreferences: {
+                offscreen: true,
+                nodeIntegration: true,
+                contextIsolation: false,
+            },
+        });
+        offscreenWin = win;
+        win.on('closed', () => {
+            if (offscreenWin === win) {
+                offscreenWin = null;
+                initPromise = null;
+            }
+        });
+
+        initPromise = (async () => {
+            if (fs.existsSync(helperHtmlPath)) {
+                await win.loadFile(helperHtmlPath);
+            } else {
+                await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<!DOCTYPE html><html><body></body></html>'));
+            }
+            const moduleUrl = pathToFileURL(resolvedPdfJs).href;
+            const workerUrl = pathToFileURL(resolvedWorker).href;
+            await win.webContents.executeJavaScript(`
+                (async () => {
+                    if (!window.__trackerPdfInit) {
+                        const pdfjsLib = await import(${JSON.stringify(moduleUrl)});
+                        pdfjsLib.GlobalWorkerOptions.workerSrc = ${JSON.stringify(workerUrl)};
+                        window.__trackerPdfInit = {
+                            pdfjsLib,
+                            fs: require('node:fs'),
+                            state: null,
+                        };
+                    }
+                    return true;
+                })()
+            `, true);
+        })();
+
+        try {
+            await initPromise;
+        } catch (err) {
+            resetOffscreenWindow();
+            throw err;
+        }
+        return win;
+    };
+
+    const runRenderInWindow = async ({ readablePath, mtimeMs, size, stdPage, scale, pageOffset }) => {
+        const win = await ensureOffscreenReady();
+        const payload = {
+            readablePath,
+            mtimeMs,
+            size,
+            stdPage: clamp(Math.trunc(Number(stdPage) || 1), 1, 604),
+            scale: Number(scale) || DEFAULT_SCALE,
+            pageOffset: Number.isFinite(Number(pageOffset)) ? Math.trunc(Number(pageOffset)) : 0,
+            quality: DEFAULT_WEBP_QUALITY,
+        };
+
+        return win.webContents.executeJavaScript(`
+            (async () => {
+                const { pdfjsLib, fs } = window.__trackerPdfInit;
+                const req = ${JSON.stringify(payload)};
+                let st = window.__trackerPdfInit.state;
+                if (!st || st.path !== req.readablePath || st.mtimeMs !== req.mtimeMs || st.size !== req.size) {
+                    if (st && st.doc) {
+                        try { await st.doc.destroy(); } catch {}
+                    }
+                    const buf = fs.readFileSync(req.readablePath);
+                    const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+                    const doc = await pdfjsLib.getDocument({ data: bytes, verbosity: 0, disableWorker: true }).promise;
+                    st = { path: req.readablePath, mtimeMs: req.mtimeMs, size: req.size, doc, numPages: doc.numPages };
+                    window.__trackerPdfInit.state = st;
+                }
+
+                const total = Math.max(1, st.numPages || 604);
+                const is620 = total >= 618 && total <= 625;
+                let pdfPage = req.stdPage + req.pageOffset;
+                if (is620) {
+                    const extraFront = Math.max(0, total - 620);
+                    pdfPage = extraFront + (req.stdPage <= 2 ? 2 : req.stdPage) + req.pageOffset;
+                } else if (total === 605) {
+                    pdfPage = req.stdPage + 1 + req.pageOffset;
+                }
+                pdfPage = Math.max(1, Math.min(total, pdfPage));
+
+                const page = await st.doc.getPage(pdfPage);
+                let layoutKind = 'mushaf604';
+                if (is620) {
+                    const baseVp = page.getViewport({ scale: 1 });
+                    if (Math.abs((baseVp.width / Math.max(1, baseVp.height)) - 0.662934) <= 0.035) {
+                        layoutKind = 'mushaf620';
+                    }
+                }
+
+                const viewport = page.getViewport({ scale: req.scale });
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(viewport.width));
+                canvas.height = Math.max(1, Math.round(viewport.height));
+                const ctx = canvas.getContext('2d', { alpha: false });
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                try {
+                    await page.render({ canvasContext: ctx, viewport, annotationMode: 2 }).promise;
+                } finally {
+                    try { page.cleanup(); } catch {}
+                }
+
+                let imageDataUrl = canvas.toDataURL('image/webp', req.quality);
+                if (!imageDataUrl || !imageDataUrl.startsWith('data:image/webp')) {
+                    imageDataUrl = canvas.toDataURL('image/jpeg', 0.90);
+                }
+
+                return {
+                    ok: true,
+                    imageDataUrl,
+                    width: canvas.width,
+                    height: canvas.height,
+                    stdPage: req.stdPage,
+                    pdfPage,
+                    totalPdfPages: total,
+                    layoutKind,
+                    mtimeMs: req.mtimeMs,
+                    size: req.size,
+                    sourcePdfPath: req.readablePath,
+                };
+            })()
+        `, true);
+    };
+
+    const drainQueue = async () => {
+        if (draining) return;
+        draining = true;
+        try {
+            while (queue.length > 0 && !disposed) {
+                queue.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
+                const job = queue.shift();
+                if (!job) continue;
+
+                const cached = lruCache.get(job.cacheKey);
+                if (cached) {
+                    touchCache(job.cacheKey, cached);
+                    job.resolve(cached);
+                    continue;
+                }
+
+                try {
+                    const result = await runRenderInWindow(job.params);
+                    if (result?.ok) {
+                        touchCache(job.cacheKey, result);
+                    }
+                    job.resolve(result);
+                } catch (err) {
+                    resetOffscreenWindow();
+                    job.resolve({ ok: false, reason: err?.message || 'RENDER_FAILED' });
+                }
+            }
+        } finally {
+            draining = false;
+        }
+    };
+
+    let jobSeq = 0;
+
+    const enqueueRender = (sourcePdfPath, stdPage, { scale = DEFAULT_SCALE, pageOffset = 0, priority = 0 } = {}) => {
+        if (disposed) return Promise.resolve({ ok: false, reason: 'DISPOSED' });
+        const fresh = getPdfFreshness(sourcePdfPath);
+        if (!fresh.ok) return Promise.resolve(fresh);
+
+        const sig = `${fresh.mtimeMs}|${fresh.size}`;
+        if (fileSignatures.get(fresh.readablePath) !== sig) {
+            evictFileCache(fresh.readablePath);
+            fileSignatures.set(fresh.readablePath, sig);
+        }
+
+        const p = clamp(Math.trunc(Number(stdPage) || 1), 1, 604);
+        const effScale = Number(scale) || DEFAULT_SCALE;
+        const off = Number.isFinite(Number(pageOffset)) ? Math.trunc(Number(pageOffset)) : 0;
+        const cacheKey = `${fresh.readablePath}|${fresh.mtimeMs}|${fresh.size}|${p}|${effScale}|${off}`;
+
+        const cached = lruCache.get(cacheKey);
+        if (cached) {
+            touchCache(cacheKey, cached);
+            return Promise.resolve(cached);
+        }
+
+        const inflight = pendingJobs.get(cacheKey);
+        if (inflight) {
+            if (priority === 0) {
+                const existing = queue.find(q => q.cacheKey === cacheKey);
+                if (existing) existing.priority = 0;
+            }
+            return inflight;
+        }
+
+        const promise = new Promise((resolve) => {
+            queue.push({
+                priority,
+                seq: ++jobSeq,
+                cacheKey,
+                params: {
+                    readablePath: fresh.readablePath,
+                    mtimeMs: fresh.mtimeMs,
+                    size: fresh.size,
+                    stdPage: p,
+                    scale: effScale,
+                    pageOffset: off,
+                },
+                resolve: (val) => {
+                    pendingJobs.delete(cacheKey);
+                    resolve(val);
+                },
+            });
+            void drainQueue();
+        });
+
+        pendingJobs.set(cacheKey, promise);
+        return promise;
+    };
+
+    const renderStdPage = (sourcePdfPath, stdPage, opts = {}) => {
+        return enqueueRender(sourcePdfPath, stdPage, { ...opts, priority: 0 });
+    };
+
+    const prefetchStdPages = (sourcePdfPath, stdPages = [], opts = {}) => {
+        if (disposed || !sourcePdfPath) return;
+        for (const rawPage of stdPages) {
+            const p = Math.trunc(Number(rawPage));
+            if (!Number.isInteger(p) || p < 1 || p > 604) continue;
+            void enqueueRender(sourcePdfPath, p, { ...opts, priority: 1 }).catch(() => {});
+        }
+    };
+
+    const dispose = () => {
+        disposed = true;
+        while (queue.length > 0) {
+            const j = queue.shift();
+            j?.resolve?.({ ok: false, reason: 'DISPOSED' });
+        }
+        pendingJobs.clear();
+        lruCache.clear();
+        fileSignatures.clear();
+        resetOffscreenWindow();
+    };
+
+    return {
+        renderStdPage,
+        prefetchStdPages,
+        getPdfFreshness,
+        dispose,
+    };
+}
+
+module.exports = {
+    createTrackerPdfRenderer,
+    mapStdPageToPdfPage,
+};

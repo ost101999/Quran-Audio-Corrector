@@ -1,11 +1,13 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Compass,
   ExternalLink,
   Eye,
+  FileText,
   GripVertical,
   Loader2,
   MousePointerClick,
@@ -92,6 +94,55 @@ interface NextPagePreview {
   surahName?: string | null;
 }
 
+interface PdfPageData {
+  page: number;
+  imageDataUrl: string;
+  width: number;
+  height: number;
+  pdfPage: number;
+  totalPdfPages: number;
+  layoutKind: 'mushaf620' | 'mushaf604';
+  mtimeMs: number;
+  size: number;
+  sourcePdfPath: string;
+}
+
+interface PdfImgRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function getPdfLineGridSpec(layoutKind: 'mushaf620' | 'mushaf604', stdPage: number) {
+  if (layoutKind === 'mushaf620') {
+    if (stdPage === 1) return { topFrac: 0.116, botFrac: 0.520, startL: 2, count: 7 };
+    if (stdPage === 2) return { topFrac: 0.596, botFrac: 0.955, startL: 3, count: 6 };
+    return { topFrac: 0.048003, botFrac: 0.966397, startL: 1, count: 15 };
+  }
+  if (stdPage <= 2) {
+    return { topFrac: 0.25, botFrac: 0.77, startL: stdPage === 1 ? 2 : 3, count: stdPage === 1 ? 7 : 6 };
+  }
+  return { topFrac: 0.072, botFrac: 0.918, startL: 1, count: 15 };
+}
+
+function computePdfLineBand(
+  layoutKind: 'mushaf620' | 'mushaf604',
+  stdPage: number,
+  lineNum: number,
+  imgHeight: number
+) {
+  const { topFrac, botFrac, startL, count } = getPdfLineGridSpec(layoutKind, stdPage);
+  const idx = Math.max(0, Math.min(count - 1, lineNum - startL));
+  const lineFracH = (botFrac - topFrac) / Math.max(1, count);
+  const centerFrac = topFrac + (idx + 0.5) * lineFracH;
+  const lineH = Math.max(14, lineFracH * imgHeight);
+  const centerY = centerFrac * imgHeight;
+  const bandHeight = Math.round(lineH * 3.35);
+  const bandTop = Math.round(centerY - bandHeight / 2);
+  return { centerY, lineH, bandTop, bandHeight };
+}
+
 const JUZ_START_PAGES = [
   1, 22, 42, 62, 82, 102, 121, 142, 162, 182,
   201, 222, 242, 262, 282, 302, 322, 342, 362, 382,
@@ -166,6 +217,9 @@ export default function TrackerMushafView() {
   const [fontLoadedTick, setFontLoadedTick] = useState<number>(0);
   const [lineLayouts, setLineLayouts] = useState<Record<number, LineLayoutInfo>>({});
   const [nextPagePreview, setNextPagePreview] = useState<NextPagePreview | null>(null);
+  const [viewMode, setViewMode] = useState<'pdf' | 'digital'>('pdf');
+  const [pdfPageData, setPdfPageData] = useState<PdfPageData | null>(null);
+  const [pdfImgRect, setPdfImgRect] = useState<PdfImgRect | null>(null);
   const [bandRect, setBandRect] = useState<{ top: number; height: number; visible: boolean }>({
     top: 0,
     height: 28,
@@ -173,6 +227,10 @@ export default function TrackerMushafView() {
   });
 
   const linesContainerRef = useRef<HTMLDivElement | null>(null);
+  const pdfContainerRef = useRef<HTMLDivElement | null>(null);
+  const pdfCacheRef = useRef<Map<string, PdfPageData>>(new Map());
+  const pdfReqSeqRef = useRef<number>(0);
+  const activePdfSourceRef = useRef<string>('');
   const measureHostRef = useRef<HTMLDivElement | null>(null);
   const lineRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const pageInputRef = useRef<HTMLInputElement | null>(null);
@@ -391,6 +449,9 @@ export default function TrackerMushafView() {
   }, [showToast]);
 
   // Track inner lines container width AND height cleanly so all 15 lines always fit without clipping Line 1
+  const studentPdfPath = trackerState?.student?.sourcePdfPath || '';
+  const isPdfDisplayActive = viewMode === 'pdf' && Boolean(pdfPageData?.imageDataUrl);
+
   useEffect(() => {
     const el = linesContainerRef.current;
     if (!el) return;
@@ -404,7 +465,147 @@ export default function TrackerMushafView() {
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [mushafLines.length]);
+  }, [mushafLines.length, isPdfDisplayActive]);
+
+  // Fetch and cache the student's actual PDF page image (with all Xodo marks, boxes, highlights, notes)
+  const fetchStudentPdfPage = useCallback(async (pageNum: number, bypassCache = false) => {
+    const api = window.correctorAPI;
+    if (!api?.getTrackerPdfPage) return;
+    const seq = ++pdfReqSeqRef.current;
+    const cachePrefix = studentPdfPath || activePdfSourceRef.current || '__auto__';
+    const cacheKey = `${cachePrefix}|${pageNum}`;
+
+    if (!bypassCache) {
+      const cached = pdfCacheRef.current.get(cacheKey);
+      if (cached) {
+        setPdfPageData(cached);
+        return;
+      }
+    }
+
+    try {
+      const res = await api.getTrackerPdfPage({
+        page: pageNum,
+        sourcePdfPath: studentPdfPath || undefined,
+        prefetchAdjacent: true,
+      });
+      if (pdfReqSeqRef.current !== seq) return;
+      if (res?.ok && res.imageDataUrl && res.width && res.height) {
+        const resolvedSource = res.requestedPdfPath || studentPdfPath || res.sourcePdfPath || '';
+        if (resolvedSource) activePdfSourceRef.current = resolvedSource;
+        const item: PdfPageData = {
+          page: pageNum,
+          imageDataUrl: res.imageDataUrl,
+          width: res.width,
+          height: res.height,
+          pdfPage: res.pdfPage || pageNum,
+          totalPdfPages: res.totalPdfPages || 604,
+          layoutKind: res.layoutKind || 'mushaf604',
+          mtimeMs: res.mtimeMs || 0,
+          size: res.size || 0,
+          sourcePdfPath: res.sourcePdfPath || resolvedSource,
+        };
+        if (pdfCacheRef.current.size >= 24) {
+          const oldest = pdfCacheRef.current.keys().next().value;
+          if (oldest) pdfCacheRef.current.delete(oldest);
+        }
+        pdfCacheRef.current.set(cacheKey, item);
+        if (resolvedSource) {
+          pdfCacheRef.current.set(`${resolvedSource}|${pageNum}`, item);
+        }
+        setPdfPageData(item);
+      } else {
+        setPdfPageData(null);
+      }
+    } catch {
+      if (pdfReqSeqRef.current === seq) {
+        setPdfPageData(null);
+      }
+    }
+  }, [studentPdfPath]);
+
+  useEffect(() => {
+    if (viewMode !== 'pdf') return;
+    void fetchStudentPdfPage(displayedPage, false);
+  }, [viewMode, displayedPage, studentPdfPath, fetchStudentPdfPage]);
+
+  // Poll lightweight file stat every 5s (and on window focus) so newly saved Xodo marks reflect live without flicker
+  useEffect(() => {
+    if (viewMode !== 'pdf' || !trackerState?.active) return;
+    const api = window.correctorAPI;
+    if (!api?.checkTrackerPdfFreshness) return;
+
+    let cancelled = false;
+    const checkFresh = async () => {
+      const targetPath = studentPdfPath || activePdfSourceRef.current;
+      if (!targetPath) return;
+      try {
+        const fresh = await api.checkTrackerPdfFreshness?.({ sourcePdfPath: targetPath });
+        if (cancelled || !fresh?.ok) return;
+        const current = pdfPageData;
+        if (current && (fresh.mtimeMs !== current.mtimeMs || fresh.size !== current.size)) {
+          for (const [k, v] of [...pdfCacheRef.current.entries()]) {
+            if (v.mtimeMs !== fresh.mtimeMs || v.size !== fresh.size) {
+              pdfCacheRef.current.delete(k);
+            }
+          }
+          void fetchStudentPdfPage(displayedPage, true);
+        }
+      } catch { /* ignore */ }
+    };
+
+    void checkFresh();
+    const timer = window.setInterval(() => {
+      void checkFresh();
+    }, 5000);
+    const onFocus = () => {
+      void checkFresh();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [viewMode, trackerState?.active, studentPdfPath, pdfPageData, displayedPage, fetchStudentPdfPage]);
+
+  // Compute exact rendered object-contain rect for the student PDF image inside its container
+  useLayoutEffect(() => {
+    if (!isPdfDisplayActive || !pdfPageData) {
+      setPdfImgRect(prev => (prev ? null : prev));
+      return;
+    }
+    const container = pdfContainerRef.current;
+    if (!container) return;
+
+    const updateRect = () => {
+      const cw = container.clientWidth;
+      const ch = container.clientHeight;
+      if (cw < 40 || ch < 40 || !pdfPageData.width || !pdfPageData.height) return;
+      const scale = Math.min(cw / pdfPageData.width, ch / pdfPageData.height);
+      const w = Math.max(1, Math.round(pdfPageData.width * scale));
+      const h = Math.max(1, Math.round(pdfPageData.height * scale));
+      const left = Math.round((cw - w) / 2);
+      const top = Math.round((ch - h) / 2);
+      setPdfImgRect(prev => {
+        if (
+          prev &&
+          Math.abs(prev.left - left) < 1 &&
+          Math.abs(prev.top - top) < 1 &&
+          Math.abs(prev.width - w) < 1 &&
+          Math.abs(prev.height - h) < 1
+        ) {
+          return prev;
+        }
+        return { left, top, width: w, height: h };
+      });
+    };
+
+    updateRect();
+    const ro = new ResizeObserver(updateRect);
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, [isPdfDisplayActive, pdfPageData]);
 
   // Compute tight natural line sizing constrained by BOTH width and vertical height
   useLayoutEffect(() => {
@@ -545,6 +746,80 @@ export default function TrackerMushafView() {
 
   const isNearPageEnd = activeLineIdx >= 0 && mushafLines.length > 0 && activeLineIdx >= mushafLines.length - 3;
   const dragRegionClass = !isClickThrough && !ctrlHeld ? 'hud-drag' : 'hud-no-drag';
+
+  const pdfBand = useMemo(() => {
+    if (
+      !isPdfDisplayActive ||
+      !pdfPageData ||
+      !pdfImgRect ||
+      !isLocked ||
+      isPeeking ||
+      !pos ||
+      pos.page !== displayedPage ||
+      activeLineNumber === null
+    ) {
+      return { visible: false, bandTop: 0, bandHeight: 36 };
+    }
+    const band = computePdfLineBand(pdfPageData.layoutKind, displayedPage, activeLineNumber, pdfImgRect.height);
+    return {
+      visible: true,
+      bandTop: band.bandTop,
+      bandHeight: band.bandHeight,
+    };
+  }, [isPdfDisplayActive, pdfPageData, pdfImgRect, isLocked, isPeeking, pos, displayedPage, activeLineNumber]);
+
+  const handlePdfStageClick = useCallback((ev: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressNextWordClickRef.current) {
+      ev.stopPropagation();
+      return;
+    }
+    if (!pdfImgRect || !pdfPageData) return;
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const clickX = ev.clientX - rect.left;
+    const clickY = ev.clientY - rect.top;
+
+    if (
+      isOffTrack &&
+      canAcceptOffTrackJump &&
+      pdfBand.visible &&
+      clickY >= pdfBand.bandTop &&
+      clickY <= pdfBand.bandTop + pdfBand.bandHeight
+    ) {
+      ev.stopPropagation();
+      acceptOffTrackJump();
+      return;
+    }
+
+    if (mushafLines.length === 0) return;
+    const relY = clickY / Math.max(1, rect.height);
+    const relX = clickX / Math.max(1, rect.width);
+    const { topFrac, botFrac, startL, count } = getPdfLineGridSpec(pdfPageData.layoutKind, displayedPage);
+    const lineFracH = (botFrac - topFrac) / Math.max(1, count);
+    const approxSlot = Math.max(0, Math.min(count - 1, Math.floor((relY - topFrac) / Math.max(0.01, lineFracH))));
+    const targetLineNum = startL + approxSlot;
+
+    let chosenLine = mushafLines[0];
+    let bestLineDist = Infinity;
+    for (const ln of mushafLines) {
+      const d = Math.abs(ln.l - targetLineNum);
+      if (d < bestLineDist) {
+        bestLineDist = d;
+        chosenLine = ln;
+      }
+    }
+    const wordItems = chosenLine.items.filter(it => it.kind === 'word' && (it.flatIdx ?? -1) >= 0);
+    if (wordItems.length === 0) return;
+
+    const leftMargin = 0.09;
+    const rightMargin = 0.91;
+    const rtlFrac = Math.max(0, Math.min(0.999, (rightMargin - relX) / (rightMargin - leftMargin)));
+    const wordPos = Math.min(wordItems.length - 1, Math.floor(rtlFrac * wordItems.length));
+    const flatIdx = wordItems[wordPos]?.flatIdx ?? -1;
+    if (flatIdx >= 0) {
+      cancelPeek(false);
+      void window.correctorAPI?.trackerJumpToWord?.(flatIdx);
+    }
+  }, [pdfImgRect, pdfPageData, isOffTrack, canAcceptOffTrackJump, pdfBand, mushafLines, displayedPage, acceptOffTrackJump, cancelPeek]);
 
   // Optional auto-mirror Xodo whenever tracked page changes cleanly
   useEffect(() => {
@@ -877,6 +1152,23 @@ export default function TrackerMushafView() {
                 )}
               </button>
 
+              <button
+                type="button"
+                onClick={() => {
+                  const next = viewMode === 'pdf' ? 'digital' : 'pdf';
+                  setViewMode(next);
+                  showToast(next === 'pdf' ? 'عرض مصحف الطالب بالعلامات' : 'عرض المصحف الرقمي', 1100);
+                }}
+                title={viewMode === 'pdf' ? 'التبديل للمصحف الرقمي' : 'عرض مصحف الطالب بالعلامات والمربعات'}
+                className={`p-1.5 rounded-lg border transition-colors shrink-0 ${
+                  isPdfDisplayActive
+                    ? 'bg-emerald-700/15 hover:bg-emerald-700/25 border-emerald-700/40 text-emerald-900'
+                    : 'bg-[#FDF9EE]/80 hover:bg-white border-[#B89452]/45 text-[#7C5613]'
+                }`}
+              >
+                {viewMode === 'pdf' ? <FileText size={13} /> : <BookOpen size={13} />}
+              </button>
+
               {isClickThrough ? (
                 <button
                   type="button"
@@ -923,29 +1215,120 @@ export default function TrackerMushafView() {
             </div>
           </div>
 
-          {/* Authentic 15-Line Madinah Mushaf Page Body (frame areas draggable, words area no-drag) */}
-          <div dir="rtl" className={`${dragRegionClass} flex-1 min-h-0 px-2.5 py-2 flex flex-col`}>
+          {/* Authentic Student PDF Mushaf (with highlights/boxes/notes) OR 15-Line Digital Uthmani Mushaf */}
+          <div dir="rtl" className={`${dragRegionClass} flex-1 min-h-0 ${isPdfDisplayActive ? 'px-1.5 py-1' : 'px-2.5 py-2'} flex flex-col`}>
             <div className="relative flex-1 min-h-0 rounded-xl p-1 flex flex-col">
-              {/* Double Decorative Mushaf Frame (inherits pageOpacity cleanly) */}
-              <div
-                aria-hidden
-                style={{ opacity: pageOpacity, transition: 'opacity 320ms ease' }}
-                className="pointer-events-none absolute inset-0 rounded-xl border-2 border-[#B89452]/65 bg-[#FDF9EE]/80 p-1 shadow-inner"
-              >
-                <div className="w-full h-full rounded-lg border border-[#D1B47A]/65" />
-              </div>
-
-              <div className="relative z-10 flex-1 min-h-0 px-3 py-2 flex flex-col overflow-hidden">
-                {/* Top Mushaf Running Header */}
+              {/* Double Decorative Mushaf Frame (only shown in Digital mode; PDF has its own ornate frame) */}
+              {!isPdfDisplayActive && (
                 <div
-                  style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
-                  className={`${dragRegionClass} ${isClickThrough ? 'cursor-default' : 'cursor-grab'} shrink-0 flex items-center justify-between text-[13px] font-bold text-[#7A591D] border-b border-[#D1B47A]/55 pb-1 mb-0.5`}
+                  aria-hidden
+                  style={{ opacity: pageOpacity, transition: 'opacity 320ms ease' }}
+                  className="pointer-events-none absolute inset-0 rounded-xl border-2 border-[#B89452]/65 bg-[#FDF9EE]/80 p-1 shadow-inner"
                 >
-                  <span style={{ fontFamily: MUSHAF_FONT_FAMILY }}>سُورَةُ {headerSurahName}</span>
-                  <span style={{ fontFamily: MUSHAF_FONT_FAMILY }}>الجُزْءُ {headerJuzName}</span>
+                  <div className="w-full h-full rounded-lg border border-[#D1B47A]/65" />
                 </div>
+              )}
 
-                {mushafLines.length > 0 ? (
+              <div className={`relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden ${isPdfDisplayActive ? 'p-0' : 'px-3 py-2'}`}>
+                {/* Top Mushaf Running Header (hidden in PDF mode because PDF renders its own header) */}
+                {!isPdfDisplayActive && (
+                  <div
+                    style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
+                    className={`${dragRegionClass} ${isClickThrough ? 'cursor-default' : 'cursor-grab'} shrink-0 flex items-center justify-between text-[13px] font-bold text-[#7A591D] border-b border-[#D1B47A]/55 pb-1 mb-0.5`}
+                  >
+                    <span style={{ fontFamily: MUSHAF_FONT_FAMILY }}>سُورَةُ {headerSurahName}</span>
+                    <span style={{ fontFamily: MUSHAF_FONT_FAMILY }}>الجُزْءُ {headerJuzName}</span>
+                  </div>
+                )}
+
+                {isPdfDisplayActive && pdfPageData ? (
+                  <div
+                    ref={pdfContainerRef}
+                    className="hud-no-drag relative flex-1 min-h-0 w-full h-full overflow-hidden select-none"
+                  >
+                    {pdfImgRect && (
+                      <div
+                        onClick={handlePdfStageClick}
+                        title={isOffTrack && canAcceptOffTrackJump ? 'انقر داخل الشريط للانتقال لموضع الطالب' : 'انقر على أي كلمة لتوجيه التتبع إليها'}
+                        style={{
+                          left: `${pdfImgRect.left}px`,
+                          top: `${pdfImgRect.top}px`,
+                          width: `${pdfImgRect.width}px`,
+                          height: `${pdfImgRect.height}px`,
+                        }}
+                        className="absolute cursor-pointer rounded-lg overflow-hidden shadow-sm"
+                      >
+                        {/* Layer 1: Full student PDF page at user's chosen pageOpacity */}
+                        <img
+                          src={pdfPageData.imageDataUrl}
+                          alt={`صفحة ${displayedPage}`}
+                          draggable={false}
+                          style={{
+                            opacity: pageOpacity,
+                            transition: 'opacity 320ms ease',
+                          }}
+                          className="w-full h-full block pointer-events-none"
+                        />
+
+                        {/* Layer 2: 100%-opacity feathered 3-line spotlight slice of the exact same PDF page */}
+                        <div
+                          aria-hidden
+                          style={{
+                            opacity: pdfBand.visible ? 1 : 0,
+                            maskImage:
+                              'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.45) 4%, rgba(0,0,0,0.9) 10%, rgba(0,0,0,1) 15%, rgba(0,0,0,1) 85%, rgba(0,0,0,0.9) 90%, rgba(0,0,0,0.45) 96%, rgba(0,0,0,0) 100%)',
+                            WebkitMaskImage:
+                              'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.45) 4%, rgba(0,0,0,0.9) 10%, rgba(0,0,0,1) 15%, rgba(0,0,0,1) 85%, rgba(0,0,0,0.9) 90%, rgba(0,0,0,0.45) 96%, rgba(0,0,0,0) 100%)',
+                            transition: 'opacity 260ms ease',
+                          }}
+                          className="pointer-events-none absolute inset-0"
+                        >
+                          <img
+                            src={pdfPageData.imageDataUrl}
+                            alt=""
+                            draggable={false}
+                            style={{
+                              maskImage:
+                                'linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.18) 12%, rgba(0,0,0,0.55) 24%, rgba(0,0,0,0.92) 38%, rgba(0,0,0,1) 50%, rgba(0,0,0,0.92) 62%, rgba(0,0,0,0.55) 76%, rgba(0,0,0,0.18) 88%, rgba(0,0,0,0) 100%)',
+                              WebkitMaskImage:
+                                'linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.18) 12%, rgba(0,0,0,0.55) 24%, rgba(0,0,0,0.92) 38%, rgba(0,0,0,1) 50%, rgba(0,0,0,0.92) 62%, rgba(0,0,0,0.55) 76%, rgba(0,0,0,0.18) 88%, rgba(0,0,0,0) 100%)',
+                              maskRepeat: 'no-repeat',
+                              WebkitMaskRepeat: 'no-repeat',
+                              maskSize: `100% ${pdfBand.bandHeight}px`,
+                              WebkitMaskSize: `100% ${pdfBand.bandHeight}px`,
+                              maskPosition: `0px ${pdfBand.bandTop}px`,
+                              WebkitMaskPosition: `0px ${pdfBand.bandTop}px`,
+                              transition:
+                                'mask-position 340ms cubic-bezier(0.22, 1, 0.36, 1), -webkit-mask-position 340ms cubic-bezier(0.22, 1, 0.36, 1), mask-size 340ms ease, -webkit-mask-size 340ms ease',
+                            }}
+                            className="w-full h-full block"
+                          />
+                        </div>
+
+                        {/* Layer 3: Soft 4-sided feathered green/red tracking tint wash (multiply preserves crisp ink & annotations) */}
+                        <div
+                          aria-hidden
+                          style={{
+                            transform: `translate3d(0, ${pdfBand.bandTop}px, 0)`,
+                            height: `${pdfBand.bandHeight}px`,
+                            opacity: pdfBand.visible ? 1 : 0,
+                            mixBlendMode: 'multiply',
+                            maskImage:
+                              'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.42) 4%, rgba(0,0,0,0.88) 10%, rgba(0,0,0,1) 15%, rgba(0,0,0,1) 85%, rgba(0,0,0,0.88) 90%, rgba(0,0,0,0.42) 96%, rgba(0,0,0,0) 100%)',
+                            WebkitMaskImage:
+                              'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.42) 4%, rgba(0,0,0,0.88) 10%, rgba(0,0,0,1) 15%, rgba(0,0,0,1) 85%, rgba(0,0,0,0.88) 90%, rgba(0,0,0,0.42) 96%, rgba(0,0,0,0) 100%)',
+                            background: isOffTrack
+                              ? 'linear-gradient(180deg, rgba(254,205,211,0) 0%, rgba(254,215,219,0.12) 10%, rgba(254,215,219,0.36) 22%, rgba(254,205,211,0.72) 35%, rgba(253,164,175,0.92) 50%, rgba(254,205,211,0.72) 65%, rgba(254,215,219,0.36) 78%, rgba(254,215,219,0.12) 90%, rgba(254,205,211,0) 100%)'
+                              : 'linear-gradient(180deg, rgba(220,252,235,0) 0%, rgba(220,252,235,0.12) 10%, rgba(224,252,237,0.36) 22%, rgba(212,249,230,0.70) 35%, rgba(167,243,208,0.92) 50%, rgba(212,249,230,0.70) 65%, rgba(224,252,237,0.36) 78%, rgba(220,252,235,0.12) 90%, rgba(220,252,235,0) 100%)',
+                            transition:
+                              'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), height 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease',
+                          }}
+                          className="pointer-events-none absolute inset-x-0 top-0"
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : mushafLines.length > 0 ? (
                   <div
                     ref={linesContainerRef}
                     className={`hud-no-drag relative flex-1 min-h-0 flex flex-col overflow-y-auto overflow-x-hidden hud-scroll pt-2 pb-1.5 ${
