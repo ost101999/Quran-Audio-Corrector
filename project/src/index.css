@@ -79,6 +79,25 @@ html, body, #root {
   animation: trackerSummonPulse 280ms ease-out forwards;
 }
 
+@keyframes trackerRedAckPulse {
+  0% {
+    filter: brightness(1) saturate(1);
+  }
+  32% {
+    filter: brightness(0.9) saturate(1.75) hue-rotate(-8deg);
+  }
+  68% {
+    filter: brightness(1.06) saturate(1.35);
+  }
+  100% {
+    filter: brightness(1) saturate(1);
+  }
+}
+
+.tracker-red-ack-pulse {
+  animation: trackerRedAckPulse 680ms ease-out;
+}
+
 .hud-scroll::-webkit-scrollbar {
   width: 5px;
 }

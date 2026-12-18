@@ -706,20 +706,25 @@ export class QuranTrackerSession {
             return { state: this.getPositionState(), matched: false };
         }
 
-        this.locked = false;
+        const wasLockedOffTrack = Boolean(this.locked && this.offTrack);
+        if (!wasLockedOffTrack) {
+            this.locked = false;
+            this.offTrack = false;
+            this.offTrackPendingAt = 0;
+            this.offTrackTargetIdx = null;
+        }
         this.explicitWordLock = false;
         this.confirmedCursorIdx = this.cursorIdx;
         this.pendingMismatch = null;
         this.pendingSkip = null;
-        this.seenStrongWordsSet.clear();
+        if (!wasLockedOffTrack) {
+            this.seenStrongWordsSet.clear();
+        }
         this.lastMatchedAtMs = 0;
         this.lastRealMatchAtMs = 0;
         this.lastGlideAtMs = 0;
         this.glideCarryWords = 0;
         this.unmatchedStreak = 0;
-        this.offTrack = false;
-        this.offTrackPendingAt = 0;
-        this.offTrackTargetIdx = null;
         this.autoLockCandidate = null;
         this.remoteVotes = [];
         this.hintPage = p;
@@ -1322,6 +1327,7 @@ export class QuranTrackerSession {
             this.offTrack = false;
             this.offTrackPendingAt = 0;
             this.offTrackTargetIdx = null;
+            this.localWindowMode = null;
             this.remoteVotes = [];
             const matchedWord = words[Math.max(0, candidateLastFlat)];
             if (matchedWord) {
@@ -1505,6 +1511,31 @@ export class QuranTrackerSession {
                 this.pendingMismatch = null;
             }
             return { state: this.getPositionState(), newMistake, matched: true };
+        }
+
+        if (this.localWindowMode?.strict) {
+            const localHit = this._locateWithinPages(
+                spokenTokens,
+                this.localWindowMode.minPage,
+                this.localWindowMode.maxPage,
+                this.localWindowMode.centerPage
+            );
+            const strongLocal = Boolean(
+                localHit &&
+                localHit.matchedCount >= 3 &&
+                (!localHit.ambiguous || localHit.matchedCount >= 4)
+            );
+            if (strongLocal || this._confirmAutoLock(localHit, nowMs)) {
+                const state = this._applyAutoLock(localHit.endFlatIdx, nowMs);
+                return { state, newMistake: null, matched: true, autoLocked: true };
+            }
+            return {
+                state: this.getPositionState(),
+                newMistake: null,
+                matched: false,
+                offTrack: Boolean(this.offTrack),
+                localSearching: true,
+            };
         }
 
         // If user only opened a surah/page context (haven't clicked a word or matched words here yet)

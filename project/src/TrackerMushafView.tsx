@@ -251,6 +251,7 @@ export default function TrackerMushafView() {
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
   const [searchResults, setSearchResults] = useState<QuranSearchHit[]>([]);
   const [activeSearchIdx, setActiveSearchIdx] = useState<number>(-1);
+  const [redAckActive, setRedAckActive] = useState<boolean>(false);
   const [bandRect, setBandRect] = useState<{ top: number; height: number; visible: boolean }>({
     top: 0,
     height: 28,
@@ -264,6 +265,7 @@ export default function TrackerMushafView() {
   const redPressTimerRef = useRef<number | null>(null);
   const redPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const redLongPressFiredRef = useRef<boolean>(false);
+  const redAckTimerRef = useRef<number | null>(null);
   const pdfCacheRef = useRef<Map<string, PdfPageData>>(new Map());
   const pdfReqSeqRef = useRef<number>(0);
   const activePdfSourceRef = useRef<string>('');
@@ -881,6 +883,17 @@ export default function TrackerMushafView() {
     const minP = Math.max(1, center - 1);
     const maxP = Math.min(604, center + 1);
     cancelPeek(false);
+    setRedAckActive(false);
+    if (redAckTimerRef.current !== null) {
+      window.clearTimeout(redAckTimerRef.current);
+    }
+    window.requestAnimationFrame(() => {
+      setRedAckActive(true);
+    });
+    redAckTimerRef.current = window.setTimeout(() => {
+      redAckTimerRef.current = null;
+      setRedAckActive(false);
+    }, 700);
     void window.correctorAPI?.trackerSearchLocal?.(center);
     showToast(`بحث قريب ص ${toHindiDigits(minP)}–${toHindiDigits(maxP)}`, 1200);
   }, [displayedPage, pos?.page, cancelPeek, showToast]);
@@ -914,7 +927,13 @@ export default function TrackerMushafView() {
     }
   }, [cancelRedLongPress]);
 
-  useEffect(() => cancelRedLongPress, [cancelRedLongPress]);
+  useEffect(() => () => {
+    cancelRedLongPress();
+    if (redAckTimerRef.current !== null) {
+      window.clearTimeout(redAckTimerRef.current);
+      redAckTimerRef.current = null;
+    }
+  }, [cancelRedLongPress]);
 
   // Map active cursor word -> entire active line number so transition glides line-by-line
   const activeLineNumber = useMemo(() => {
@@ -1253,8 +1272,16 @@ export default function TrackerMushafView() {
                   </span>
                 )}
                 {!isLoadingModel && isOffTrack && (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600/15 group-hover:bg-rose-600/25 text-rose-800 border border-rose-600/35 shrink-0 whitespace-nowrap transition-colors">
-                    {offTrackPageNum ? `خارج المسار — ص ${toHindiDigits(offTrackPageNum)}` : 'خارج المسار'}
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600/15 group-hover:bg-rose-600/25 text-rose-800 border border-rose-600/35 shrink-0 whitespace-nowrap transition-all ${
+                      redAckActive ? 'ring-2 ring-rose-500/75 scale-105' : ''
+                    }`}
+                  >
+                    {pos?.localSearchRange
+                      ? `بحث قريب ص ${toHindiDigits(pos.localSearchRange.minPage)}–${toHindiDigits(pos.localSearchRange.maxPage)}`
+                      : offTrackPageNum
+                        ? `خارج المسار — ص ${toHindiDigits(offTrackPageNum)}`
+                        : 'خارج المسار'}
                   </span>
                 )}
                 {!isLoadingModel && !isOffTrack && isReady && pos?.localSearchRange && (
@@ -1707,7 +1734,9 @@ export default function TrackerMushafView() {
                             transition:
                               'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), height 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease',
                           }}
-                          className="pointer-events-none absolute inset-x-0 top-0"
+                          className={`pointer-events-none absolute inset-x-0 top-0 ${
+                            isOffTrack && redAckActive ? 'tracker-red-ack-pulse' : ''
+                          }`}
                         />
                         {/* Ctrl+F Xodo Search Hit Highlight on PDF Line */}
                         {pdfSearchHighlightBand && (
@@ -1773,7 +1802,9 @@ export default function TrackerMushafView() {
                         transition:
                           'transform 340ms cubic-bezier(0.22, 1, 0.36, 1), height 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease',
                       }}
-                      className={`${canAcceptOffTrackJump ? 'cursor-pointer' : 'pointer-events-none'} absolute inset-x-0 top-0 z-0`}
+                      className={`${canAcceptOffTrackJump ? 'cursor-pointer' : 'pointer-events-none'} absolute inset-x-0 top-0 z-0 ${
+                        isOffTrack && redAckActive ? 'tracker-red-ack-pulse' : ''
+                      }`}
                     />
 
                     {mushafLines.map((ln, rowIdx) => {
