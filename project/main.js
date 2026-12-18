@@ -1317,6 +1317,9 @@ async function resolveCurrentStudentPdfPath() {
                         name: match.studentName,
                         sourcePdfPath: resolved,
                     };
+                    if (trackerController && trackerController.getSnapshotState()?.student?.sourcePdfPath !== resolved) {
+                        trackerController.updateStudent(lastActiveStudent);
+                    }
                 }
                 return resolved;
             }

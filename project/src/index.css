@@ -10,6 +10,14 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: 'Acme';
+  src: url('./fonts/Acme-Regular.ttf') format('truetype');
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
 .mushaf-page-text {
   font-family: 'KFGQPC Uthmanic Script HAFS', 'UthmanicHafs1 Ver18', 'Amiri Quran', 'Traditional Arabic', serif;
   text-align: justify;

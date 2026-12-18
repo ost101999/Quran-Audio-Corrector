@@ -1020,7 +1020,11 @@ export default function App() {
           {/* Compact Student Name */}
           <div
             className="w-full px-1 flex items-center justify-center gap-1"
-            title={selectedStudent.name}
+            title={
+              selectedStudent.sourcePdfPath
+                ? `${selectedStudent.name} — ${(selectedStudent.sourcePdfPath.split(/[\\/]/).pop() || '').replace(/\.pdf$/i, '')}`
+                : selectedStudent.name
+            }
           >
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${

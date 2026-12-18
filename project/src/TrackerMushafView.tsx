@@ -161,6 +161,7 @@ const JUZ_NAMES = [
 const PEEK_DURATION_MS = 8000;
 const MUSHAF_FONT_FAMILY = '"KFGQPC Uthmanic Script HAFS", "UthmanicHafs1 Ver18", "Traditional Arabic", serif';
 const DIGITS_FONT_FAMILY = '"Segoe UI Variable", "Segoe UI", "Tahoma", sans-serif';
+const TITLE_ACME_FONT_FAMILY = '"Acme", "Segoe UI Variable", "Tahoma", sans-serif';
 
 function getJuzNameForPage(pageNum: number): string {
   let idx = 0;
@@ -450,6 +451,32 @@ export default function TrackerMushafView() {
 
   // Track inner lines container width AND height cleanly so all 15 lines always fit without clipping Line 1
   const studentPdfPath = trackerState?.student?.sourcePdfPath || '';
+  const activePdfPath = studentPdfPath || pdfPageData?.sourcePdfPath || '';
+  const mushafFileBase = useMemo(() => {
+    if (!activePdfPath) return '';
+    const file = activePdfPath.split(/[\\/]/).pop() || '';
+    return file.replace(/\.pdf$/i, '').trim();
+  }, [activePdfPath]);
+  const trackerStudentTitle = useMemo(() => {
+    const rawName = (trackerState?.student?.name || '').trim();
+    const isPlaceholder = !rawName || rawName === 'في انتظار فتح مصحف...' || rawName === 'طالب بدون اسم';
+    const studentName = isPlaceholder ? '' : rawName;
+    if (!studentName && !mushafFileBase) return null;
+    let label = studentName || mushafFileBase;
+    if (studentName && mushafFileBase) {
+      const tagMatch = mushafFileBase.match(/(ورش|حفص|قالون|شعبة|الدوري|الشمرلي)/);
+      if (tagMatch && !studentName.includes(tagMatch[1])) {
+        label = `${studentName} (${tagMatch[1]})`;
+      }
+    }
+    const tooltip = studentName && mushafFileBase && mushafFileBase !== studentName
+      ? `${studentName} — ${mushafFileBase}`
+      : (mushafFileBase || studentName);
+    return {
+      label,
+      tooltip,
+    };
+  }, [trackerState?.student?.name, mushafFileBase]);
   const isPdfDisplayActive = viewMode === 'pdf' && Boolean(pdfPageData?.imageDataUrl);
 
   useEffect(() => {
@@ -1008,15 +1035,15 @@ export default function TrackerMushafView() {
 
         {/* Layer 2: Interactive Foreground */}
         <div className="relative z-10 flex-1 min-h-0 flex flex-col">
-          {/* Top Minimal Control Bar (entire bar draggable except interactive controls) */}
+          {/* Tier 1: Window Title Bar (centered Acme student/Mushaf title, status right, visibility/close left) */}
           <div
             dir="rtl"
             style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
-            className={`${dragRegionClass} hover:!opacity-100 shrink-0 px-2.5 py-1.5 bg-[#EFE2C1]/92 border-b border-[#B89452]/45 flex items-center justify-between gap-1.5 ${
+            className={`${dragRegionClass} hover:!opacity-100 relative shrink-0 h-8 px-2.5 bg-gradient-to-b from-[#EAD9B1]/95 to-[#EFE2C1]/92 border-b border-[#B89452]/35 flex items-center justify-between gap-2 ${
               isClickThrough ? 'cursor-default' : 'cursor-grab'
             }`}
           >
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 shrink-0 z-10">
               <GripVertical size={14} className="text-[#8A6520]/70 shrink-0" />
               <span
                 onClick={canAcceptOffTrackJump ? acceptOffTrackJump : undefined}
@@ -1085,7 +1112,78 @@ export default function TrackerMushafView() {
               )}
             </div>
 
-            <div className="hud-no-drag flex items-center gap-1 flex-1 min-w-0 justify-end">
+            {/* Dead-Center Window Title in Acme Font (no green dot) */}
+            {trackerStudentTitle && (
+              <div
+                title={trackerStudentTitle.tooltip}
+                className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 max-w-[54%] px-2 text-center"
+              >
+                <span
+                  dir="auto"
+                  style={{ fontFamily: TITLE_ACME_FONT_FAMILY }}
+                  className="block text-[16px] font-normal tracking-[0.03em] text-[#2F1E06] truncate leading-none drop-shadow-[0_1px_0_rgba(255,255,255,0.65)]"
+                >
+                  {trackerStudentTitle.label}
+                </span>
+              </div>
+            )}
+
+            <div className="hud-no-drag flex items-center gap-1 shrink-0 z-10">
+              {isClickThrough ? (
+                <button
+                  type="button"
+                  onPointerEnter={() => window.correctorAPI?.trackerTempMouseCapture?.(true)}
+                  onPointerLeave={() => {
+                    if (isClickThrough) window.correctorAPI?.trackerTempMouseCapture?.(false);
+                  }}
+                  onClick={() => {
+                    void window.correctorAPI?.trackerSetClickThrough?.(false);
+                    setInteractiveOverride(true);
+                    setExplicitClickThrough(false);
+                    showToast('وضع التحكم الكامل', 1000);
+                  }}
+                  title="وضع الرؤية فقط مفعّل — اضغط للعودة للتحكم الطبيعي"
+                  className="hud-no-drag flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-600/90 hover:bg-amber-700 text-white text-[10px] font-bold border border-amber-700 shadow-sm transition-colors shrink-0 cursor-pointer"
+                >
+                  <MousePointerClick size={11} />
+                  <span>طبيعي</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void window.correctorAPI?.trackerSetClickThrough?.(true);
+                    setInteractiveOverride(false);
+                    setExplicitClickThrough(pageOpacity >= 0.99);
+                    showToast('وضع الرؤية فقط', 1000);
+                  }}
+                  title="وضع الرؤية فقط (الضغط يمر للبرنامج أسفله)"
+                  className="p-1 rounded-lg bg-[#FDF9EE]/80 hover:bg-white border border-[#B89452]/45 text-[#5C4520] transition-colors shrink-0"
+                >
+                  <Eye size={13} />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void window.correctorAPI?.trackerToggle?.()}
+                title="إغلاق"
+                className="p-1 rounded-lg hover:bg-[#B89452]/20 text-[#5C4520] hover:text-[#1B150E] transition-colors shrink-0"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+
+          {/* Tier 2: Compact Navigation & Quick Actions Toolbar */}
+          <div
+            dir="rtl"
+            style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
+            className={`${dragRegionClass} hover:!opacity-100 shrink-0 h-7 px-2.5 bg-[#F4EAD0]/88 border-b border-[#B89452]/45 flex items-center justify-between gap-2 ${
+              isClickThrough ? 'cursor-default' : 'cursor-grab'
+            }`}
+          >
+            <div className="hud-no-drag flex items-center min-w-0">
               <select
                 value={currentSurah}
                 onChange={(e) => {
@@ -1093,7 +1191,7 @@ export default function TrackerMushafView() {
                   const sId = Number(e.target.value);
                   void window.correctorAPI?.trackerSetSurah?.(sId);
                 }}
-                className="min-w-[60px] max-w-[115px] shrink bg-[#FDF9EE] hover:bg-white text-[11px] font-bold text-[#3B2A10] rounded-lg py-1 px-2 truncate cursor-pointer focus:outline-none border border-[#B89452]/55"
+                className="min-w-[110px] max-w-[175px] bg-[#FDF9EE] hover:bg-white text-[11px] font-bold text-[#3B2A10] rounded-md py-0.5 px-2 truncate cursor-pointer focus:outline-none border border-[#B89452]/55"
               >
                 {surahs.map(s => (
                   <option key={s.id} value={s.id} className="bg-[#FBF5E6] text-[#1B150E]">
@@ -1101,7 +1199,9 @@ export default function TrackerMushafView() {
                   </option>
                 ))}
               </select>
+            </div>
 
+            <div className="hud-no-drag flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -1109,7 +1209,7 @@ export default function TrackerMushafView() {
                   void window.correctorAPI?.trackerSetAuto?.();
                 }}
                 title="تتبع تلقائي"
-                className={`p-1.5 rounded-lg transition-colors shrink-0 border ${
+                className={`p-1 rounded-md transition-colors shrink-0 border ${
                   !isLocked
                     ? 'bg-emerald-700/25 text-emerald-950 border-emerald-700/55 animate-pulse'
                     : isReady
@@ -1124,7 +1224,7 @@ export default function TrackerMushafView() {
                 type="button"
                 onClick={() => void window.correctorAPI?.trackerOpenReplay?.()}
                 title="إسماع الطالب (G3)"
-                className="p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white border border-[#B89452]/45 text-[#7C5613] transition-colors shrink-0"
+                className="p-1 rounded-md bg-[#FDF9EE]/80 hover:bg-white border border-[#B89452]/45 text-[#7C5613] transition-colors shrink-0"
               >
                 <AudioLines size={13} />
               </button>
@@ -1140,7 +1240,7 @@ export default function TrackerMushafView() {
                   showToast(nextMirror ? 'مزامنة Xodo التلقائية: مفعّلة' : 'مزامنة Xodo التلقائية: متوقفة', 1250);
                 }}
                 title="فتح في Xodo (أو Ctrl+ضغطة نصف ثانية) | كليك يمين: مزامنة تلقائية"
-                className={`relative p-1.5 rounded-lg border transition-colors shrink-0 ${
+                className={`relative p-1 rounded-md border transition-colors shrink-0 ${
                   autoMirrorXodo
                     ? 'bg-emerald-700/15 hover:bg-emerald-700/25 border-emerald-700/45 text-emerald-900'
                     : 'bg-[#FDF9EE]/80 hover:bg-white border-[#B89452]/45 text-[#7C5613]'
@@ -1160,57 +1260,13 @@ export default function TrackerMushafView() {
                   showToast(next === 'pdf' ? 'عرض مصحف الطالب بالعلامات' : 'عرض المصحف الرقمي', 1100);
                 }}
                 title={viewMode === 'pdf' ? 'التبديل للمصحف الرقمي' : 'عرض مصحف الطالب بالعلامات والمربعات'}
-                className={`p-1.5 rounded-lg border transition-colors shrink-0 ${
+                className={`p-1 rounded-md border transition-colors shrink-0 ${
                   isPdfDisplayActive
                     ? 'bg-emerald-700/15 hover:bg-emerald-700/25 border-emerald-700/40 text-emerald-900'
                     : 'bg-[#FDF9EE]/80 hover:bg-white border-[#B89452]/45 text-[#7C5613]'
                 }`}
               >
                 {viewMode === 'pdf' ? <FileText size={13} /> : <BookOpen size={13} />}
-              </button>
-
-              {isClickThrough ? (
-                <button
-                  type="button"
-                  onPointerEnter={() => window.correctorAPI?.trackerTempMouseCapture?.(true)}
-                  onPointerLeave={() => {
-                    if (isClickThrough) window.correctorAPI?.trackerTempMouseCapture?.(false);
-                  }}
-                  onClick={() => {
-                    void window.correctorAPI?.trackerSetClickThrough?.(false);
-                    setInteractiveOverride(true);
-                    setExplicitClickThrough(false);
-                    showToast('وضع التحكم الكامل', 1000);
-                  }}
-                  title="وضع الرؤية فقط مفعّل — اضغط للعودة للتحكم الطبيعي"
-                  className="hud-no-drag flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600/90 hover:bg-amber-700 text-white text-[10px] font-bold border border-amber-700 shadow-sm transition-colors shrink-0 cursor-pointer"
-                >
-                  <MousePointerClick size={12} />
-                  <span>طبيعي</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void window.correctorAPI?.trackerSetClickThrough?.(true);
-                    setInteractiveOverride(false);
-                    setExplicitClickThrough(pageOpacity >= 0.99);
-                    showToast('وضع الرؤية فقط', 1000);
-                  }}
-                  title="وضع الرؤية فقط (الضغط يمر للبرنامج أسفله)"
-                  className="p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white border border-[#B89452]/45 text-[#5C4520] transition-colors shrink-0"
-                >
-                  <Eye size={13} />
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => void window.correctorAPI?.trackerToggle?.()}
-                title="إغلاق"
-                className="p-1.5 rounded-lg hover:bg-[#B89452]/20 text-[#5C4520] hover:text-[#1B150E] transition-colors shrink-0"
-              >
-                <X size={14} />
               </button>
             </div>
           </div>
