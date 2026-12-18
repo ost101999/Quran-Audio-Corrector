@@ -1114,8 +1114,8 @@ export default function TrackerMushafView() {
               )}
             </div>
 
-            {/* Left Group: Action Controls */}
-            <div className="hud-no-drag flex items-center justify-end gap-1 min-w-0">
+            {/* Left Group: Action Controls (only buttons block drag; empty gap stays draggable) */}
+            <div className="flex items-center justify-end gap-1 min-w-0">
               <button
                 type="button"
                 onClick={() => {
@@ -1124,7 +1124,7 @@ export default function TrackerMushafView() {
                   showToast(next === 'pdf' ? 'عرض مصحف الطالب بالعلامات' : 'عرض المصحف الرقمي', 1100);
                 }}
                 title={viewMode === 'pdf' ? 'التبديل للمصحف الرقمي' : 'عرض مصحف الطالب بالعلامات والمربعات'}
-                className={`p-1.5 rounded-lg border transition-colors shrink-0 ${
+                className={`hud-no-drag p-1.5 rounded-lg border transition-colors shrink-0 ${
                   isPdfDisplayActive
                     ? 'bg-emerald-700/15 hover:bg-emerald-700/25 border-emerald-700/40 text-emerald-900'
                     : 'bg-[#FDF9EE]/80 hover:bg-white border-[#B89452]/45 text-[#7C5613]'
@@ -1162,7 +1162,7 @@ export default function TrackerMushafView() {
                     showToast('وضع الرؤية فقط', 1000);
                   }}
                   title="وضع الرؤية فقط (الضغط يمر للبرنامج أسفله)"
-                  className="p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white border border-[#B89452]/45 text-[#5C4520] transition-colors shrink-0"
+                  className="hud-no-drag p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white border border-[#B89452]/45 text-[#5C4520] transition-colors shrink-0"
                 >
                   <Eye size={13} />
                 </button>
@@ -1172,7 +1172,7 @@ export default function TrackerMushafView() {
                 type="button"
                 onClick={() => void window.correctorAPI?.trackerToggle?.()}
                 title="إغلاق"
-                className="p-1.5 rounded-lg hover:bg-[#B89452]/20 text-[#5C4520] hover:text-[#1B150E] transition-colors shrink-0"
+                className="hud-no-drag p-1.5 rounded-lg hover:bg-[#B89452]/20 text-[#5C4520] hover:text-[#1B150E] transition-colors shrink-0"
               >
                 <X size={14} />
               </button>
