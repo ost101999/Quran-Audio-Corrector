@@ -1999,85 +1999,94 @@ export default function TrackerMushafView() {
             style={{ opacity: chromeOpacity, transition: 'opacity 280ms ease' }}
             className={`${dragRegionClass} ${
               isClickThrough ? 'cursor-default' : 'cursor-grab'
-            } relative hover:!opacity-100 shrink-0 h-10 px-3 bg-[#EFE2C1]/92 border-t border-[#B89452]/45 flex items-center justify-center gap-3`}
+            } relative hover:!opacity-100 shrink-0 h-[50px] px-8 bg-[#EFE2C1]/92 border-t border-[#B89452]/45 grid grid-cols-[1fr_auto_1fr] items-center gap-2`}
           >
-            {displayedPage > 1 && prevPagePreview && (
-              <div
-                style={{
-                  fontFamily: MUSHAF_FONT_FAMILY,
-                  opacity: 0.8,
-                  transition: 'opacity 300ms ease',
-                }}
-                title={`آخر الصفحة ${prevPagePreview.page}${prevPagePreview.surahName ? ` — سورة ${prevPagePreview.surahName}` : ''}`}
-                className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 max-w-[min(28vw,195px)] truncate text-[17px] leading-none text-[#2B1B06] select-none flex items-center gap-1.5"
+            {/* Right slot (RTL start): Previous page end preview */}
+            <div className="min-w-0 flex items-center justify-start">
+              {displayedPage > 1 && prevPagePreview && (
+                <div
+                  style={{
+                    fontFamily: MUSHAF_FONT_FAMILY,
+                    opacity: 0.9,
+                    transition: 'opacity 300ms ease',
+                  }}
+                  title={`آخر الصفحة ${prevPagePreview.page}${prevPagePreview.surahName ? ` — سورة ${prevPagePreview.surahName}` : ''}`}
+                  className="pointer-events-none max-w-full text-[19px] leading-[1.6] text-[#2B1B06] select-none flex items-center gap-1.5"
+                >
+                  <span className="text-[#8A6520] text-[13px] font-sans shrink-0 leading-none">→</span>
+                  <span className="truncate py-1">{formatUthmaniForKfgqpc(prevPagePreview.wordsText)}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Center slot: Prev button + Editable Page Number + Next button aligned on one horizontal line */}
+            <div className="flex items-center justify-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                disabled={displayedPage <= 1}
+                onClick={() => peekPage(displayedPage - 1)}
+                title="الصفحة السابقة"
+                className="hud-no-drag w-8 h-8 p-0 flex items-center justify-center shrink-0 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
               >
-                <span className="text-[#8A6520] text-[12px] font-sans">→</span>
-                <span>{formatUthmaniForKfgqpc(prevPagePreview.wordsText)}</span>
-              </div>
-            )}
+                <ChevronRight size={15} />
+              </button>
 
-            {displayedPage < 604 && nextPagePreview && (
-              <div
-                style={{
-                  fontFamily: MUSHAF_FONT_FAMILY,
-                  opacity: isNearPageEnd ? 1 : 0.8,
-                  transition: 'opacity 300ms ease',
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  commitFooterPageEdit();
+                  pageInputRef.current?.blur();
                 }}
-                title={`أول الصفحة ${nextPagePreview.page}${nextPagePreview.surahName ? ` — سورة ${nextPagePreview.surahName}` : ''}`}
-                className="pointer-events-none absolute left-8 top-1/2 -translate-y-1/2 max-w-[min(28vw,195px)] truncate text-[17px] leading-none text-[#2B1B06] select-none flex items-center gap-1.5"
+                className="hud-no-drag h-8 flex items-center justify-center shrink-0"
               >
-                <span>{formatUthmaniForKfgqpc(nextPagePreview.wordsText)}</span>
-                <span className="text-[#8A6520] text-[12px] font-sans">←</span>
-              </div>
-            )}
+                <input
+                  ref={pageInputRef}
+                  type="text"
+                  inputMode="numeric"
+                  value={editingPage ? pageInput : String(displayedPage)}
+                  onFocus={(e) => {
+                    setEditingPage(true);
+                    setPageInput(String(displayedPage));
+                    const target = e.currentTarget;
+                    window.setTimeout(() => target.select(), 0);
+                  }}
+                  onChange={(e) => setPageInput(e.target.value)}
+                  onBlur={commitFooterPageEdit}
+                  title="انقر لتغيير رقم الصفحة"
+                  dir="ltr"
+                  style={{ fontFamily: DIGITS_FONT_FAMILY }}
+                  className="w-14 h-8 p-0 m-0 text-center bg-transparent border-none text-[19px] leading-[32px] font-bold tracking-wide text-[#3B2609] tabular-nums -translate-y-[1px] focus:outline-none cursor-pointer selection:bg-[#B89452]/30"
+                />
+              </form>
 
-            <button
-              type="button"
-              disabled={displayedPage <= 1}
-              onClick={() => peekPage(displayedPage - 1)}
-              title="الصفحة السابقة"
-              className="hud-no-drag p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
-            >
-              <ChevronRight size={15} />
-            </button>
+              <button
+                type="button"
+                disabled={displayedPage >= 604}
+                onClick={() => peekPage(displayedPage + 1)}
+                title="الصفحة التالية"
+                className="hud-no-drag w-8 h-8 p-0 flex items-center justify-center shrink-0 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
+              >
+                <ChevronLeft size={15} />
+              </button>
+            </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                commitFooterPageEdit();
-                pageInputRef.current?.blur();
-              }}
-              className="hud-no-drag flex items-center"
-            >
-              <input
-                ref={pageInputRef}
-                type="text"
-                inputMode="numeric"
-                value={editingPage ? pageInput : String(displayedPage)}
-                onFocus={(e) => {
-                  setEditingPage(true);
-                  setPageInput(String(displayedPage));
-                  const target = e.currentTarget;
-                  window.setTimeout(() => target.select(), 0);
-                }}
-                onChange={(e) => setPageInput(e.target.value)}
-                onBlur={commitFooterPageEdit}
-                title="انقر لتغيير رقم الصفحة"
-                dir="ltr"
-                style={{ fontFamily: DIGITS_FONT_FAMILY }}
-                className="w-16 text-center bg-transparent border-none text-[19px] leading-none font-bold tracking-wide text-[#3B2609] tabular-nums focus:outline-none cursor-pointer selection:bg-[#B89452]/30"
-              />
-            </form>
-
-            <button
-              type="button"
-              disabled={displayedPage >= 604}
-              onClick={() => peekPage(displayedPage + 1)}
-              title="الصفحة التالية"
-              className="hud-no-drag p-1.5 rounded-lg bg-[#FDF9EE]/80 hover:bg-white disabled:opacity-35 text-[#5C4520] border border-[#B89452]/40 transition-colors"
-            >
-              <ChevronLeft size={15} />
-            </button>
+            {/* Left slot (RTL end): Next page start preview */}
+            <div className="min-w-0 flex items-center justify-end">
+              {displayedPage < 604 && nextPagePreview && (
+                <div
+                  style={{
+                    fontFamily: MUSHAF_FONT_FAMILY,
+                    opacity: isNearPageEnd ? 1 : 0.9,
+                    transition: 'opacity 300ms ease',
+                  }}
+                  title={`أول الصفحة ${nextPagePreview.page}${nextPagePreview.surahName ? ` — سورة ${nextPagePreview.surahName}` : ''}`}
+                  className="pointer-events-none max-w-full text-[19px] leading-[1.6] text-[#2B1B06] select-none flex items-center gap-1.5"
+                >
+                  <span className="truncate py-1">{formatUthmaniForKfgqpc(nextPagePreview.wordsText)}</span>
+                  <span className="text-[#8A6520] text-[13px] font-sans shrink-0 leading-none">←</span>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
