@@ -940,7 +940,7 @@ function summonReplayHud() {
     }
     if (!wasVisible) {
         showHudWindow();
-    } else if (mainWindow && !mainWindow.isDestroyed()) {
+    } else if (currentLogicalMode !== 'replay' && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.focus();
     }
     if (mainWindow && !mainWindow.isDestroyed()) {

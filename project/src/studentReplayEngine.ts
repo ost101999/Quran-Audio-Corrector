@@ -75,6 +75,7 @@ export class DualCallAudioPlayer {
   private callAudio: HTMLAudioElement | null = null;
   private blobUrl: string | null = null;
   private duration = 0;
+  private pendingStartTime = 0;
   private playing = false;
   private callSink: AudioOutputDevice | null = null;
   private sharedDefault = false;
@@ -91,9 +92,13 @@ export class DualCallAudioPlayer {
   }
 
   getState(): ReplayPlaybackState {
+    const rawTime = this.localAudio ? this.localAudio.currentTime : 0;
+    const currentTime = this.pendingStartTime > 0 && (!this.localAudio || this.localAudio.readyState === 0)
+      ? this.pendingStartTime
+      : rawTime;
     return {
       playing: this.playing,
-      currentTime: this.localAudio ? this.localAudio.currentTime : 0,
+      currentTime,
       duration: this.duration,
       hasCallSink: Boolean(this.callSink),
       callSinkLabel: this.callSink?.label || '',
@@ -112,7 +117,7 @@ export class DualCallAudioPlayer {
     return this.callSink;
   }
 
-  loadSnapshot(snapshot: ReplaySnapshot): void {
+  loadSnapshot(snapshot: ReplaySnapshot, initialTimeSeconds = 0): void {
     this.stop();
     this.revokeBlob();
 
@@ -121,9 +126,24 @@ export class DualCallAudioPlayer {
     const blob = new Blob([copy.buffer], { type: 'audio/wav' });
     this.blobUrl = URL.createObjectURL(blob);
     this.duration = snapshot.durationSeconds;
+    const startAt = Number.isFinite(initialTimeSeconds)
+      ? Math.max(0, Math.min(this.duration, initialTimeSeconds))
+      : 0;
+    this.pendingStartTime = startAt;
 
     const local = new Audio(this.blobUrl);
     local.preload = 'auto';
+    local.onloadedmetadata = () => {
+      if (this.pendingStartTime > 0 && this.localAudio === local) {
+        const target = Math.max(0, Math.min(this.duration, this.pendingStartTime));
+        this.pendingStartTime = 0;
+        try { local.currentTime = target; } catch { /* ignore */ }
+        if (this.callAudio) {
+          try { this.callAudio.currentTime = target; } catch { /* ignore */ }
+        }
+        this.emitProgress();
+      }
+    };
     local.onended = () => {
       this.finishPlayback();
     };
@@ -136,18 +156,33 @@ export class DualCallAudioPlayer {
       if (typeof sinkAware.setSinkId === 'function') {
         void sinkAware.setSinkId(this.callSink.deviceId).catch(() => {});
       }
+      call.onloadedmetadata = () => {
+        if (this.callAudio === call && this.localAudio) {
+          const target = this.pendingStartTime > 0 ? this.pendingStartTime : this.localAudio.currentTime;
+          try { call.currentTime = Math.max(0, Math.min(this.duration, target)); } catch { /* ignore */ }
+        }
+      };
       this.callAudio = call;
     } else {
       this.callAudio = null;
     }
 
+    if (startAt > 0) {
+      try { local.currentTime = startAt; } catch { /* ignore */ }
+    }
     this.emitProgress();
   }
 
   async play(fromSeconds?: number): Promise<void> {
     if (!this.localAudio) return;
     if (typeof fromSeconds === 'number' && Number.isFinite(fromSeconds)) {
+      this.pendingStartTime = 0;
       const clamped = Math.max(0, Math.min(this.duration, fromSeconds));
+      this.localAudio.currentTime = clamped;
+      if (this.callAudio) this.callAudio.currentTime = clamped;
+    } else if (this.pendingStartTime > 0) {
+      const clamped = Math.max(0, Math.min(this.duration, this.pendingStartTime));
+      this.pendingStartTime = 0;
       this.localAudio.currentTime = clamped;
       if (this.callAudio) this.callAudio.currentTime = clamped;
     } else if (this.localAudio.currentTime >= Math.max(0, this.duration - 0.08)) {
@@ -190,12 +225,16 @@ export class DualCallAudioPlayer {
   seek(seconds: number): void {
     if (!this.localAudio) return;
     const clamped = Math.max(0, Math.min(this.duration, seconds));
-    this.localAudio.currentTime = clamped;
-    if (this.callAudio) this.callAudio.currentTime = clamped;
+    this.pendingStartTime = this.localAudio.readyState === 0 ? clamped : 0;
+    try { this.localAudio.currentTime = clamped; } catch { /* ignore */ }
+    if (this.callAudio) {
+      try { this.callAudio.currentTime = clamped; } catch { /* ignore */ }
+    }
     this.emitProgress();
   }
 
   stop(): void {
+    this.pendingStartTime = 0;
     this.pause();
     if (this.localAudio) {
       this.localAudio.currentTime = 0;

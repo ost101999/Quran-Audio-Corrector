@@ -266,7 +266,11 @@ export default function App() {
         preReplayModeRef.current = saved?.mode === 'pill' ? 'pill' : 'bar';
         const snap = ring.captureSnapshot(90);
         setReplaySnapshot(snap);
-        player.loadSnapshot(snap);
+        const defaultStart = Math.max(0, snap.durationSeconds - 15);
+        player.loadSnapshot(snap, defaultStart);
+        if (defaultStart > 0) {
+          player.seek(defaultStart);
+        }
       }).catch(() => {});
     }
 
@@ -377,7 +381,17 @@ export default function App() {
     if (ring && player) {
       const snap = ring.captureSnapshot(90);
       setReplaySnapshot(snap);
-      player.loadSnapshot(snap);
+      const defaultStart = Math.max(0, snap.durationSeconds - 15);
+      player.loadSnapshot(snap, defaultStart);
+      if (defaultStart > 0) {
+        player.seek(defaultStart);
+      }
+      setReplayState(prev => ({
+        ...prev,
+        playing: false,
+        currentTime: defaultStart,
+        duration: snap.durationSeconds,
+      }));
     }
     setMode('replay');
   }, []);
@@ -411,9 +425,9 @@ export default function App() {
     if (modeRef.current !== 'replay') {
       openReplayBar(Boolean(meta?.hiddenBeforeReplay));
     } else {
-      void toggleReplayPlayback();
+      closeReplayBar();
     }
-  }, [openReplayBar, toggleReplayPlayback]);
+  }, [openReplayBar, closeReplayBar]);
 
   // Toggle between compact Pill and expanded Bar with Esc, plus Space / Arrows in Replay mode
   useEffect(() => {
@@ -1219,7 +1233,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => closeReplayBar()}
-                title="إغلاق (Esc)"
+                title="إغلاق (G3 / Esc)"
                 className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
               >
                 <X size={13} />
