@@ -416,6 +416,10 @@ export default function TrackerMushafView() {
     const unsubSummoned = api.onTrackerSummoned?.(() => {
       if (!alive) return;
       setSummonFlashTick(t => t + 1);
+      void api.getTrackerState?.().then((st) => {
+        if (!alive || !st) return;
+        setTrackerState(st);
+      }).catch(() => {});
     });
 
     return () => {
@@ -572,6 +576,26 @@ export default function TrackerMushafView() {
   // Track inner lines container width AND height cleanly so all 15 lines always fit without clipping Line 1
   const studentPdfPath = trackerState?.student?.sourcePdfPath || '';
   const activePdfPath = studentPdfPath || pdfPageData?.sourcePdfPath || '';
+  const lastStudentPdfPathRef = useRef<string>(studentPdfPath);
+  useEffect(() => {
+    const norm = (p: string) => p.trim().toLowerCase().replace(/\\/g, '/');
+    const prevNorm = norm(lastStudentPdfPathRef.current);
+    const nextNorm = norm(studentPdfPath);
+    if (prevNorm !== nextNorm) {
+      lastStudentPdfPathRef.current = studentPdfPath;
+      activePdfSourceRef.current = studentPdfPath;
+      setBookmarks([]);
+      if (pdfPageData && nextNorm && pdfPageData.sourcePdfPath && norm(pdfPageData.sourcePdfPath) !== nextNorm) {
+        setPdfPageData(null);
+      }
+      if (peekTimerRef.current !== null) {
+        window.clearTimeout(peekTimerRef.current);
+        peekTimerRef.current = null;
+      }
+      manualPeekUntilRef.current = 0;
+      setIsPeeking(false);
+    }
+  }, [studentPdfPath, pdfPageData]);
   const mushafFileBase = useMemo(() => {
     if (!activePdfPath) return '';
     const file = activePdfPath.split(/[\\/]/).pop() || '';

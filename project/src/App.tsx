@@ -518,32 +518,41 @@ export default function App() {
     }
   }, []);
 
+  const applyDetectedStudent = useCallback((detected: any) => {
+    if (!detected?.studentName) return;
+    const next = {
+      id: detected.studentId || '',
+      name: detected.studentName,
+      sourcePdfPath: detected.sourcePdfPath || '',
+    };
+    setSelectedStudent(prev => {
+      if (prev.name === next.name && prev.sourcePdfPath === next.sourcePdfPath) return prev;
+      void syncSessionForStudent(next);
+      return next;
+    });
+  }, [syncSessionForStudent]);
+
+  const pollActiveStudent = useCallback(async (detectedOverride?: any) => {
+    if (manualLock || isRecording || togglingRecordRef.current || modeRef.current === 'review' || !window.correctorAPI) return;
+    if (detectedOverride?.studentName) {
+      applyDetectedStudent(detectedOverride);
+      return;
+    }
+    try {
+      const res = await window.correctorAPI.detectActiveStudent();
+      if (togglingRecordRef.current) return;
+      if (res?.detected?.studentName) {
+        applyDetectedStudent(res.detected);
+      }
+    } catch { /* ignore */ }
+  }, [manualLock, isRecording, applyDetectedStudent]);
+
   // Poll active Xodo / Acrobat window when not manually locked
   useEffect(() => {
-    let timer: number | undefined;
-    const poll = async () => {
-      if (manualLock || isRecording || togglingRecordRef.current || modeRef.current === 'review' || !window.correctorAPI) return;
-      try {
-        const res = await window.correctorAPI.detectActiveStudent();
-        if (togglingRecordRef.current) return;
-        if (res?.detected && res.detected.studentName) {
-          const next = {
-            id: res.detected.studentId || '',
-            name: res.detected.studentName,
-            sourcePdfPath: res.detected.sourcePdfPath || '',
-          };
-          setSelectedStudent(prev => {
-            if (prev.name === next.name && prev.sourcePdfPath === next.sourcePdfPath) return prev;
-            void syncSessionForStudent(next);
-            return next;
-          });
-        }
-      } catch { /* ignore */ }
-    };
-    void poll();
-    timer = window.setInterval(poll, 3800);
-    return () => { if (timer) window.clearInterval(timer); };
-  }, [manualLock, isRecording, syncSessionForStudent]);
+    void pollActiveStudent();
+    const timer = window.setInterval(() => { void pollActiveStudent(); }, 3800);
+    return () => window.clearInterval(timer);
+  }, [pollActiveStudent]);
 
   // Elapsed recording seconds ticker
   useEffect(() => {
@@ -841,6 +850,7 @@ export default function App() {
     handleRedoLast,
     handleExport,
     handleReplayShortcut,
+    pollActiveStudent,
   });
   shortcutHandlersRef.current = {
     toggleRecording,
@@ -848,6 +858,7 @@ export default function App() {
     handleRedoLast,
     handleExport,
     handleReplayShortcut,
+    pollActiveStudent,
   };
 
   // Listen to global shortcuts F17 / F19 / F22 / F21 / F20 and focused Undo/Redo shortcuts
@@ -879,6 +890,7 @@ export default function App() {
       else if (action === 'redo-last') void h.handleRedoLast();
       else if (action === 'finish-export') void h.handleExport('web_link');
       else if (action === 'toggle-replay') h.handleReplayShortcut(meta);
+      else if (action === 'refresh-student') void h.pollActiveStudent(meta);
     });
     const unsubEdit = window.correctorAPI?.onEditAction((action) => {
       if (isTypingElement(document.activeElement)) {
@@ -1084,7 +1096,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => void window.correctorAPI?.trackerToggle?.({ student: selectedStudent })}
+              onClick={() => void window.correctorAPI?.trackerToggle?.(manualLock ? { student: selectedStudent } : undefined)}
               title="متتبع التسميع (G2)"
               className={`relative w-6 h-6 shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
                 trackerAlertPulse
@@ -1721,7 +1733,7 @@ export default function App() {
             )}
             <button
               type="button"
-              onClick={() => void window.correctorAPI?.trackerToggle?.({ student: selectedStudent })}
+              onClick={() => void window.correctorAPI?.trackerToggle?.(manualLock ? { student: selectedStudent } : undefined)}
               className={`relative p-1.5 rounded-lg transition-colors ${
                 trackerAlertPulse
                   ? 'bg-rose-500/35 text-rose-100 animate-pulse'

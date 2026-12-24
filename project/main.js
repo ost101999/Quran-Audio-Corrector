@@ -60,6 +60,7 @@ let winPdfWorker = null;
 let winPdfWorkerReady = false;
 let winPdfQueue = [];
 let winPdfBuffer = '';
+let inflightDetectPromise = null;
 
 function ensureWinPdfWorker() {
     if (process.platform !== 'win32') return null;
@@ -148,6 +149,14 @@ function runExec(cmd, args, opts = {}) {
 }
 
 async function detectActivePdfApp() {
+    if (inflightDetectPromise) return inflightDetectPromise;
+    inflightDetectPromise = detectActivePdfAppImpl().finally(() => {
+        inflightDetectPromise = null;
+    });
+    return inflightDetectPromise;
+}
+
+async function detectActivePdfAppImpl() {
     if (process.platform === 'win32') {
         const uiaState = await queryWinDesktopPdfState(1000);
         const openDocs = readXodoOpenDocuments();
@@ -535,6 +544,7 @@ function showHudWindow() {
     }
     mainWindow.focus();
     mainWindow.webContents.focus();
+    void detectAndSyncActiveStudent({ timeoutMs: 1800, notifyHud: true, allowWhenTrackerActive: false });
 }
 
 function hideHudWindow() {
@@ -804,41 +814,61 @@ function showTrackerWindowInactive() {
     }
 }
 
+async function detectAndSyncActiveStudent({ timeoutMs = 1800, notifyHud = true, allowWhenTrackerActive = false } = {}) {
+    try {
+        const detected = await Promise.race([
+            detectActivePdfApp(),
+            new Promise(resolve => setTimeout(() => resolve(null), timeoutMs)),
+        ]);
+        if (!detected) return { detected: null, match: null, mushafKey: '' };
+        const store = loadLiveCore('./core/session-store');
+        const match = store.matchWindowTitleToStudent(detected.title, detected.filePath);
+        if (match?.sourcePdfPath) lastKnownDetectedPdf = match.sourcePdfPath;
+        if (match?.studentName && (allowWhenTrackerActive || !trackerController?.isActive())) {
+            lastActiveStudent = {
+                id: match.studentId || '',
+                name: match.studentName,
+                sourcePdfPath: match.sourcePdfPath || '',
+            };
+            trackerController?.updateStudent(lastActiveStudent);
+        }
+        if (notifyHud && match?.studentName && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+            mainWindow.webContents.send('hud-shortcut', 'refresh-student', match);
+        }
+        const mushafKey = (match?.studentName ? lastActiveStudent.sourcePdfPath : '')
+            || match?.sourcePdfPath
+            || detected.filePath
+            || (match?.studentName ? (lastActiveStudent.id || lastActiveStudent.name) : '')
+            || detected.title
+            || '';
+        return { detected, match, mushafKey };
+    } catch {
+        return { detected: null, match: null, mushafKey: '' };
+    }
+}
+
 async function startTrackerSession(studentPayload) {
     if (!trackerController) return null;
+    let mushafKey = '';
     if (studentPayload) {
         lastActiveStudent = {
             id: studentPayload.id || '',
             name: studentPayload.name || '',
             sourcePdfPath: studentPayload.sourcePdfPath || '',
         };
+        mushafKey = lastActiveStudent.sourcePdfPath || lastActiveStudent.name || '';
+    } else {
+        const syncRes = await detectAndSyncActiveStudent({
+            timeoutMs: 1800,
+            notifyHud: true,
+            allowWhenTrackerActive: true,
+        });
+        mushafKey = syncRes.mushafKey || lastActiveStudent.sourcePdfPath || lastActiveStudent.name || '';
     }
+
+    const startPromise = trackerController.start({ student: lastActiveStudent, mushafKey });
     showTrackerWindowInactive();
-
-    let mushafKey = lastActiveStudent.sourcePdfPath || lastActiveStudent.name || '';
-    if (!studentPayload) {
-        try {
-            const detected = await Promise.race([
-                detectActivePdfApp(),
-                new Promise(resolve => setTimeout(() => resolve(null), 400)),
-            ]);
-            if (detected) {
-                const store = loadLiveCore('./core/session-store');
-                const match = store.matchWindowTitleToStudent(detected.title, detected.filePath);
-                if (match?.sourcePdfPath) lastKnownDetectedPdf = match.sourcePdfPath;
-                if (match?.studentName) {
-                    lastActiveStudent = {
-                        id: match.studentId || '',
-                        name: match.studentName,
-                        sourcePdfPath: match.sourcePdfPath || '',
-                    };
-                }
-                mushafKey = lastActiveStudent.sourcePdfPath || detected.filePath || lastActiveStudent.id || lastActiveStudent.name || detected.title || '';
-            }
-        } catch { /* ignore detection failures */ }
-    }
-
-    return trackerController.start({ student: lastActiveStudent, mushafKey });
+    return startPromise;
 }
 
 async function stopTrackerSession() {
@@ -1015,6 +1045,7 @@ if (!gotSingleInstanceLock) {
         createTray();
         registerShortcuts();
         startHudCommandServer();
+        ensureWinPdfWorker();
         trackerController = loadLiveCore('./core/tracker-controller').createTrackerController({
             baseDir: __dirname,
             userDataDir: app.getPath('userData'),
