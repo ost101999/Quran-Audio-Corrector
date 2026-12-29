@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('correctorAPI', {
     checkTrackerPdfFreshness: (payload) => ipcRenderer.invoke('tracker:check-pdf-freshness', payload),
     getTrackerBookmarks: (payload) => ipcRenderer.invoke('tracker:get-bookmarks', payload),
     updateTrackerBookmark: (payload) => ipcRenderer.invoke('tracker:update-bookmark', payload),
+    saveTrackerAnnotations: (payload) => ipcRenderer.invoke('tracker:save-annotations', payload),
     trackerSetSurah: (surah) => ipcRenderer.invoke('tracker:set-surah', surah),
     trackerSetPage: (page) => ipcRenderer.invoke('tracker:set-page', page),
     trackerJumpToWord: (flatIdx) => ipcRenderer.invoke('tracker:jump-word', flatIdx),

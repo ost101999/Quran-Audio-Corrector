@@ -13,7 +13,11 @@ import {
   MapPin,
   MousePointerClick,
   Pencil,
+  Save,
   Search,
+  Square,
+  Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 
@@ -137,6 +141,21 @@ interface PdfBookmarkItem {
   depth: number;
 }
 
+type DrawTool = 'white-box' | 'yellow-marker' | 'blue-marker';
+type AnnotHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'move';
+
+interface PendingAnnotation {
+  id: string;
+  stdPage: number;
+  tool: DrawTool;
+  nx1: number;
+  ny1: number;
+  nx2: number;
+  ny2: number;
+}
+
+const clampUnit = (v: number) => Math.max(0, Math.min(1, v));
+
 function getPdfLineGridSpec(layoutKind: 'mushaf620' | 'mushaf604', stdPage: number) {
   if (layoutKind === 'mushaf620') {
     if (stdPage === 1) return { topFrac: 0.116, botFrac: 0.520, startL: 2, count: 7 };
@@ -252,6 +271,12 @@ export default function TrackerMushafView() {
   const [updatingBookmarkIdx, setUpdatingBookmarkIdx] = useState<number | null>(null);
   const [editingBookmarkIdx, setEditingBookmarkIdx] = useState<number | null>(null);
   const [editingBookmarkTitle, setEditingBookmarkTitle] = useState<string>('');
+  const [drawMode, setDrawMode] = useState<boolean>(false);
+  const [drawTool, setDrawTool] = useState<DrawTool>('white-box');
+  const [pendingAnnots, setPendingAnnots] = useState<PendingAnnotation[]>([]);
+  const [selectedAnnotId, setSelectedAnnotId] = useState<string | null>(null);
+  const [draftAnnot, setDraftAnnot] = useState<PendingAnnotation | null>(null);
+  const [savingAnnots, setSavingAnnots] = useState<boolean>(false);
   const [showSearchBar, setShowSearchBar] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
@@ -289,8 +314,25 @@ export default function TrackerMushafView() {
   const numpadTriggeredRef = useRef<boolean>(false);
   const xodoTargetPageRef = useRef<number>(1);
   const lastMouseNavAtRef = useRef<number>(0);
+  const drawModeRef = useRef<boolean>(false);
+  const drawToolRef = useRef<DrawTool>('white-box');
+  const drawDragRef = useRef<{
+    kind: 'create' | 'edit';
+    handle?: AnnotHandle;
+    id?: string;
+    startX: number;
+    startY: number;
+    orig?: PendingAnnotation;
+    stageRect: DOMRect;
+  } | null>(null);
+  const savePendingAnnotsRef = useRef<() => Promise<void>>(async () => {});
+  const undoPageAnnotRef = useRef<() => void>(() => {});
+  const isPdfDisplayActiveRef = useRef<boolean>(false);
 
-  const isClickThrough = !interactiveOverride && (pageOpacity < 0.99 || explicitClickThrough);
+  useEffect(() => { drawModeRef.current = drawMode; }, [drawMode]);
+  useEffect(() => { drawToolRef.current = drawTool; }, [drawTool]);
+
+  const isClickThrough = !drawMode && !interactiveOverride && (pageOpacity < 0.99 || explicitClickThrough);
 
   const showToast = useCallback((msg: string, durationMs = 1050) => {
     setOpacityToast(msg);
@@ -489,6 +531,13 @@ export default function TrackerMushafView() {
           closeSearchBar();
           return;
         }
+        if (drawModeRef.current) {
+          e.preventDefault();
+          setDrawMode(false);
+          setSelectedAnnotId(null);
+          setDraftAnnot(null);
+          return;
+        }
         setShowBookmarksSidebar(false);
         return;
       }
@@ -499,11 +548,47 @@ export default function TrackerMushafView() {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyS' && drawModeRef.current) {
+        e.preventDefault();
+        void savePendingAnnotsRef.current();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyZ' && drawModeRef.current) {
+        e.preventDefault();
+        undoPageAnnotRef.current();
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyC') {
         e.preventDefault();
         const targetPage = xodoTargetPageRef.current || 1;
         void window.correctorAPI?.trackerOpenInXodo?.(targetPage);
         showToast('تم فتح الصفحة في Xodo', 1100);
+        return;
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyD') {
+        e.preventDefault();
+        if (!isPdfDisplayActiveRef.current) {
+          showToast('وضع التعديل متاح مع مصحف الـ PDF فقط', 1400);
+          return;
+        }
+        setDrawMode((prev) => {
+          const next = !prev;
+          if (next) {
+            setShowSearchBar(false);
+            setShowBookmarksSidebar(false);
+            setInteractiveOverride(true);
+            setExplicitClickThrough(false);
+            showToast('وضع التعديل مفعّل — ارسم على الصفحة (D للخروج)', 1400);
+          } else {
+            setSelectedAnnotId(null);
+            setDraftAnnot(null);
+            showToast('تم إغلاق وضع التعديل', 950);
+          }
+          return next;
+        });
         return;
       }
 
@@ -648,6 +733,10 @@ export default function TrackerMushafView() {
       lastStudentPdfPathRef.current = studentPdfPath;
       activePdfSourceRef.current = studentPdfPath;
       setBookmarks([]);
+      setPendingAnnots([]);
+      setSelectedAnnotId(null);
+      setDraftAnnot(null);
+      setDrawMode(false);
       if (pdfPageData && nextNorm && pdfPageData.sourcePdfPath && norm(pdfPageData.sourcePdfPath) !== nextNorm) {
         setPdfPageData(null);
       }
@@ -685,6 +774,28 @@ export default function TrackerMushafView() {
     };
   }, [trackerState?.student?.name, mushafFileBase]);
   const isPdfDisplayActive = viewMode === 'pdf' && Boolean(pdfPageData?.imageDataUrl);
+  useEffect(() => { isPdfDisplayActiveRef.current = isPdfDisplayActive; }, [isPdfDisplayActive]);
+
+  const undoPageAnnot = useCallback(() => {
+    setPendingAnnots((prev) => {
+      const idx = [...prev].map((a, i) => (a.stdPage === displayedPage ? i : -1)).filter(i => i >= 0).pop();
+      if (idx === undefined) return prev;
+      const next = prev.filter((_, i) => i !== idx);
+      setSelectedAnnotId(null);
+      return next;
+    });
+  }, [displayedPage]);
+  useEffect(() => { undoPageAnnotRef.current = undoPageAnnot; }, [undoPageAnnot]);
+
+  const clearPageAnnots = useCallback(() => {
+    setPendingAnnots((prev) => prev.filter((a) => a.stdPage !== displayedPage));
+    setSelectedAnnotId(null);
+  }, [displayedPage]);
+
+  const deleteAnnotById = useCallback((id: string) => {
+    setPendingAnnots((prev) => prev.filter((a) => a.id !== id));
+    setSelectedAnnotId((cur) => (cur === id ? null : cur));
+  }, []);
 
   useEffect(() => {
     const el = linesContainerRef.current;
@@ -765,6 +876,159 @@ export default function TrackerMushafView() {
     if (viewMode !== 'pdf') return;
     void fetchStudentPdfPage(displayedPage, false);
   }, [viewMode, displayedPage, studentPdfPath, fetchStudentPdfPage]);
+
+  const savePendingAnnots = useCallback(async () => {
+    if (savingAnnots || pendingAnnots.length === 0) return;
+    const api = window.correctorAPI;
+    if (!api?.saveTrackerAnnotations) return;
+    setSavingAnnots(true);
+    try {
+      const res = await api.saveTrackerAnnotations({
+        sourcePdfPath: activePdfPath || undefined,
+        annotations: pendingAnnots.map(({ stdPage, tool, nx1, ny1, nx2, ny2 }) => ({
+          stdPage,
+          tool,
+          nx1,
+          ny1,
+          nx2,
+          ny2,
+        })),
+      });
+      if (res?.ok) {
+        const count = res.written ?? pendingAnnots.length;
+        setPendingAnnots([]);
+        setSelectedAnnotId(null);
+        setDraftAnnot(null);
+        pdfCacheRef.current.clear();
+        void fetchStudentPdfPage(displayedPage, true);
+        const xodoNote = res.xodoClosed
+          ? ' • أُغلق Xodo للحفظ'
+          : (res.xodoCopySynced ? ' • تم التحديث في PDF وXodo' : '');
+        showToast(`تم حفظ ${toHindiDigits(count)} علامة ✓${xodoNote}`, 2200);
+      } else {
+        showToast(res?.error || 'تعذر حفظ العلامات في ملف PDF', 2200);
+      }
+    } catch {
+      showToast('تعذر حفظ العلامات في ملف PDF', 2200);
+    } finally {
+      setSavingAnnots(false);
+    }
+  }, [savingAnnots, pendingAnnots, activePdfPath, displayedPage, fetchStudentPdfPage, showToast]);
+  useEffect(() => { savePendingAnnotsRef.current = savePendingAnnots; }, [savePendingAnnots]);
+
+  const currentPageAnnots = useMemo(
+    () => pendingAnnots.filter((a) => a.stdPage === displayedPage),
+    [pendingAnnots, displayedPage]
+  );
+
+  const beginDrawCreate = useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
+    if (!drawMode || ev.button !== 0) return;
+    ev.stopPropagation();
+    const stageRect = ev.currentTarget.getBoundingClientRect();
+    const nx = clampUnit((ev.clientX - stageRect.left) / Math.max(1, stageRect.width));
+    const ny = clampUnit((ev.clientY - stageRect.top) / Math.max(1, stageRect.height));
+    drawDragRef.current = {
+      kind: 'create',
+      startX: nx,
+      startY: ny,
+      stageRect,
+    };
+    setSelectedAnnotId(null);
+    setDraftAnnot({
+      id: `draft_${Date.now()}`,
+      stdPage: displayedPage,
+      tool: drawToolRef.current,
+      nx1: nx,
+      ny1: ny,
+      nx2: nx,
+      ny2: ny,
+    });
+    ev.currentTarget.setPointerCapture?.(ev.pointerId);
+  }, [drawMode, displayedPage]);
+
+  const beginAnnotEdit = useCallback((ev: React.PointerEvent<HTMLElement>, annot: PendingAnnotation, handle: AnnotHandle) => {
+    if (!drawMode || ev.button !== 0) return;
+    ev.stopPropagation();
+    const stageEl = ev.currentTarget.closest('[data-draw-stage="true"]') as HTMLElement | null;
+    if (!stageEl) return;
+    const stageRect = stageEl.getBoundingClientRect();
+    const nx = clampUnit((ev.clientX - stageRect.left) / Math.max(1, stageRect.width));
+    const ny = clampUnit((ev.clientY - stageRect.top) / Math.max(1, stageRect.height));
+    drawDragRef.current = {
+      kind: 'edit',
+      handle,
+      id: annot.id,
+      startX: nx,
+      startY: ny,
+      orig: { ...annot },
+      stageRect,
+    };
+    setSelectedAnnotId(annot.id);
+    stageEl.setPointerCapture?.(ev.pointerId);
+  }, [drawMode]);
+
+  const handleDrawPointerMove = useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
+    const drag = drawDragRef.current;
+    if (!drag) return;
+    ev.stopPropagation();
+    const nx = clampUnit((ev.clientX - drag.stageRect.left) / Math.max(1, drag.stageRect.width));
+    const ny = clampUnit((ev.clientY - drag.stageRect.top) / Math.max(1, drag.stageRect.height));
+
+    if (drag.kind === 'create') {
+      setDraftAnnot((prev) => prev ? {
+        ...prev,
+        nx1: Math.min(drag.startX, nx),
+        ny1: Math.min(drag.startY, ny),
+        nx2: Math.max(drag.startX, nx),
+        ny2: Math.max(drag.startY, ny),
+      } : null);
+      return;
+    }
+
+    if (drag.kind === 'edit' && drag.orig && drag.id) {
+      const dx = nx - drag.startX;
+      const dy = ny - drag.startY;
+      const o = drag.orig;
+      const handle = drag.handle || 'move';
+      const minW = 0.015;
+      const minH = 0.01;
+      let next = { ...o };
+      if (handle === 'move') {
+        const w = o.nx2 - o.nx1;
+        const h = o.ny2 - o.ny1;
+        const nx1 = Math.max(0, Math.min(1 - w, o.nx1 + dx));
+        const ny1 = Math.max(0, Math.min(1 - h, o.ny1 + dy));
+        next = { ...o, nx1, ny1, nx2: nx1 + w, ny2: ny1 + h };
+      } else {
+        if (handle.includes('w')) next.nx1 = Math.max(0, Math.min(o.nx2 - minW, o.nx1 + dx));
+        if (handle.includes('e')) next.nx2 = Math.min(1, Math.max(o.nx1 + minW, o.nx2 + dx));
+        if (handle.includes('n')) next.ny1 = Math.max(0, Math.min(o.ny2 - minH, o.ny1 + dy));
+        if (handle.includes('s')) next.ny2 = Math.min(1, Math.max(o.ny1 + minH, o.ny2 + dy));
+      }
+      setPendingAnnots((prev) => prev.map((a) => (a.id === drag.id ? next : a)));
+    }
+  }, []);
+
+  const handleDrawPointerUp = useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
+    const drag = drawDragRef.current;
+    if (!drag) return;
+    ev.stopPropagation();
+    drawDragRef.current = null;
+    try { ev.currentTarget.releasePointerCapture?.(ev.pointerId); } catch { /* ignore */ }
+
+    if (drag.kind === 'create') {
+      setDraftAnnot((prev) => {
+        if (!prev) return null;
+        if (prev.nx2 - prev.nx1 >= 0.012 && prev.ny2 - prev.ny1 >= 0.008) {
+          const id = `pa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const created: PendingAnnotation = { ...prev, id };
+          setPendingAnnots((list) => [...list, created]);
+          setSelectedAnnotId(id);
+        }
+        return null;
+      });
+    }
+  }, []);
 
   // Fetch PDF bookmarks whenever the Bookmarks sidebar is opened or the student PDF updates
   useEffect(() => {
@@ -1100,6 +1364,10 @@ export default function TrackerMushafView() {
   }, [isPdfDisplayActive, pdfPageData, pdfImgRect, isLocked, isPeeking, pos, displayedPage, activeLineNumber, pageOpacity]);
 
   const handlePdfStageClick = useCallback((ev: React.MouseEvent<HTMLDivElement>) => {
+    if (drawModeRef.current) {
+      ev.stopPropagation();
+      return;
+    }
     if (redLongPressFiredRef.current) {
       redLongPressFiredRef.current = false;
       ev.stopPropagation();
@@ -1866,9 +2134,127 @@ export default function TrackerMushafView() {
                     ref={pdfContainerRef}
                     className="hud-no-drag relative flex-1 min-h-0 w-full h-full overflow-hidden select-none"
                   >
+                    {/* Floating Edit / Annotate Toolbar (toggle with 'D' key) */}
+                    {drawMode && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className="hud-no-drag absolute top-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-2 py-1.5 rounded-xl bg-[#FAF1DA]/97 backdrop-blur-md border border-[#B89452]/70 shadow-xl text-[#2F1E06]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setDrawTool('white-box')}
+                          title="مربع أبيض للتغطية (ارسم واسحب بحرية)"
+                          className={`h-7 px-2 rounded-lg text-[11px] font-bold flex items-center gap-1 border transition-colors cursor-pointer ${
+                            drawTool === 'white-box'
+                              ? 'bg-[#3B2A10] text-white border-[#3B2A10]'
+                              : 'bg-[#FDF9EE] text-[#3B2A10] border-[#B89452]/40 hover:bg-white'
+                          }`}
+                        >
+                          <Square size={12} className="fill-white text-[#6B4A14]" />
+                          <span>مربع أبيض</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDrawTool('yellow-marker')}
+                          title="ماركر أصفر"
+                          className={`h-7 px-2 rounded-lg text-[11px] font-bold flex items-center gap-1 border transition-colors cursor-pointer ${
+                            drawTool === 'yellow-marker'
+                              ? 'bg-amber-400/90 text-[#2F1E06] border-amber-700/60'
+                              : 'bg-[#FDF9EE] text-[#3B2A10] border-[#B89452]/40 hover:bg-white'
+                          }`}
+                        >
+                          <span className="w-3 h-3 rounded-sm bg-yellow-300 border border-amber-600/60 shrink-0" />
+                          <span>أصفر</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDrawTool('blue-marker')}
+                          title="ماركر أزرق"
+                          className={`h-7 px-2 rounded-lg text-[11px] font-bold flex items-center gap-1 border transition-colors cursor-pointer ${
+                            drawTool === 'blue-marker'
+                              ? 'bg-sky-400/90 text-[#0B2239] border-sky-700/60'
+                              : 'bg-[#FDF9EE] text-[#3B2A10] border-[#B89452]/40 hover:bg-white'
+                          }`}
+                        >
+                          <span className="w-3 h-3 rounded-sm bg-sky-400 border border-sky-700/60 shrink-0" />
+                          <span>أزرق</span>
+                        </button>
+                        <span className="w-px h-5 bg-[#B89452]/40 mx-0.5" />
+                        <button
+                          type="button"
+                          disabled={currentPageAnnots.length === 0 || savingAnnots}
+                          onClick={undoPageAnnot}
+                          title="تراجع عن آخر علامة (Ctrl+Z)"
+                          className="h-7 w-7 rounded-lg flex items-center justify-center bg-[#FDF9EE] hover:bg-white disabled:opacity-35 border border-[#B89452]/35 cursor-pointer"
+                        >
+                          <Undo2 size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={currentPageAnnots.length === 0 || savingAnnots}
+                          onClick={clearPageAnnots}
+                          title="مسح علامات هذه الصفحة قبل الحفظ"
+                          className="h-7 w-7 rounded-lg flex items-center justify-center bg-[#FDF9EE] hover:bg-rose-50 hover:text-rose-700 disabled:opacity-35 border border-[#B89452]/35 cursor-pointer"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pendingAnnots.length === 0 || savingAnnots}
+                          onClick={() => { void savePendingAnnots(); }}
+                          title="حفظ في ملف PDF وXodo (Ctrl+S)"
+                          className="h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white border border-emerald-900/30 transition-colors cursor-pointer"
+                        >
+                          {savingAnnots ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
+                          <span>حفظ{pendingAnnots.length > 0 ? ` (${toHindiDigits(pendingAnnots.length)})` : ''}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDrawMode(false);
+                            setSelectedAnnotId(null);
+                            setDraftAnnot(null);
+                          }}
+                          title="إغلاق وضع التعديل (D / Esc)"
+                          className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-[#B89452]/20 text-[#5C4520] cursor-pointer"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Subtle Save reminder pill if user exits Edit Mode with unsaved marks */}
+                    {!drawMode && pendingAnnots.length > 0 && (
+                      <div className="hud-no-drag absolute top-2 left-2 z-40 flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={savingAnnots}
+                          onClick={() => { void savePendingAnnots(); }}
+                          className="h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 bg-emerald-700/95 hover:bg-emerald-800 text-white shadow-lg border border-emerald-900/30 cursor-pointer"
+                        >
+                          {savingAnnots ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
+                          <span>حفظ ({toHindiDigits(pendingAnnots.length)})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDrawMode(true)}
+                          title="العودة لوضع التعديل (D)"
+                          className="h-7 w-7 rounded-lg flex items-center justify-center bg-[#FAF1DA]/95 hover:bg-white text-[#5C4520] shadow-lg border border-[#B89452]/55 cursor-pointer"
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      </div>
+                    )}
+
                     {pdfImgRect && (
                       <div
+                        data-draw-stage="true"
                         onPointerDown={(ev) => {
+                          if (drawMode) {
+                            beginDrawCreate(ev);
+                            return;
+                          }
                           if (ev.button !== 0 || !isOffTrack || !pdfBand.visible) return;
                           const rect = ev.currentTarget.getBoundingClientRect();
                           const clickY = ev.clientY - rect.top;
@@ -1876,14 +2262,34 @@ export default function TrackerMushafView() {
                             startRedLongPress(ev.clientX, ev.clientY);
                           }
                         }}
-                        onPointerMove={(ev) => moveRedLongPress(ev.clientX, ev.clientY)}
-                        onPointerUp={cancelRedLongPress}
-                        onPointerCancel={cancelRedLongPress}
+                        onPointerMove={(ev) => {
+                          if (drawMode) {
+                            handleDrawPointerMove(ev);
+                            return;
+                          }
+                          moveRedLongPress(ev.clientX, ev.clientY);
+                        }}
+                        onPointerUp={(ev) => {
+                          if (drawMode) {
+                            handleDrawPointerUp(ev);
+                            return;
+                          }
+                          cancelRedLongPress();
+                        }}
+                        onPointerCancel={(ev) => {
+                          if (drawMode) {
+                            handleDrawPointerUp(ev);
+                            return;
+                          }
+                          cancelRedLongPress();
+                        }}
                         onClick={handlePdfStageClick}
                         title={
-                          isOffTrack
-                            ? 'ضغطة: الانتقال لموضع الطالب • ضغطة مطوّلة: بحث قريب (صفحة سابقة وتالية)'
-                            : 'انقر على أي كلمة لتوجيه التتبع إليها'
+                          drawMode
+                            ? 'اسحب للرسم • اسحب العلامة لنقلها • اسحب الحواف لتغيير حجمها'
+                            : isOffTrack
+                              ? 'ضغطة: الانتقال لموضع الطالب • ضغطة مطوّلة: بحث قريب (صفحة سابقة وتالية)'
+                              : 'انقر على أي كلمة لتوجيه التتبع إليها (D لوضع التعديل)'
                         }
                         style={{
                           left: `${pdfImgRect.left}px`,
@@ -1891,7 +2297,9 @@ export default function TrackerMushafView() {
                           width: `${pdfImgRect.width}px`,
                           height: `${pdfImgRect.height}px`,
                         }}
-                        className="absolute cursor-pointer rounded-lg overflow-hidden shadow-sm"
+                        className={`absolute rounded-lg overflow-hidden shadow-sm ${
+                          drawMode ? 'cursor-crosshair ring-2 ring-[#B89452]/65' : 'cursor-pointer'
+                        }`}
                       >
                         {/* Layer 1: Full student PDF page at user's chosen pageOpacity */}
                         <img
@@ -1979,6 +2387,83 @@ export default function TrackerMushafView() {
                             }}
                             className="pointer-events-none absolute inset-x-0 top-0"
                           />
+                        )}
+
+                        {/* Layer 4: Pending custom annotations (white boxes, yellow & blue markers) */}
+                        {(currentPageAnnots.length > 0 || draftAnnot) && (
+                          <div className={`absolute inset-0 z-20 ${drawMode ? '' : 'pointer-events-none'}`}>
+                            {[...currentPageAnnots, ...(draftAnnot ? [draftAnnot] : [])].map((ann) => {
+                              const isDraft = Boolean(draftAnnot && ann.id === draftAnnot.id);
+                              const isSelected = drawMode && !isDraft && selectedAnnotId === ann.id;
+                              const bg = ann.tool === 'white-box'
+                                ? '#FFFFFF'
+                                : ann.tool === 'yellow-marker'
+                                  ? 'rgba(255, 224, 51, 0.48)'
+                                  : 'rgba(77, 171, 255, 0.42)';
+                              const blend = ann.tool === 'white-box' ? 'normal' : 'multiply';
+                              return (
+                                <div
+                                  key={ann.id}
+                                  onPointerDown={(ev) => {
+                                    if (!drawMode || isDraft) return;
+                                    beginAnnotEdit(ev, ann, 'move');
+                                  }}
+                                  style={{
+                                    left: `${ann.nx1 * 100}%`,
+                                    top: `${ann.ny1 * 100}%`,
+                                    width: `${Math.max(0.2, (ann.nx2 - ann.nx1) * 100)}%`,
+                                    height: `${Math.max(0.2, (ann.ny2 - ann.ny1) * 100)}%`,
+                                    backgroundColor: bg,
+                                    mixBlendMode: blend as React.CSSProperties['mixBlendMode'],
+                                  }}
+                                  className={`absolute ${
+                                    drawMode && !isDraft ? 'cursor-move' : 'pointer-events-none'
+                                  } ${
+                                    isSelected
+                                      ? 'ring-2 ring-[#8A6520]'
+                                      : drawMode
+                                        ? 'ring-1 ring-dashed ring-[#8A6520]/60'
+                                        : ''
+                                  }`}
+                                >
+                                  {isSelected && (
+                                    <>
+                                      {/* Delete button */}
+                                      <button
+                                        type="button"
+                                        onPointerDown={(ev) => ev.stopPropagation()}
+                                        onClick={(ev) => {
+                                          ev.stopPropagation();
+                                          deleteAnnotById(ann.id);
+                                        }}
+                                        title="حذف العلامة"
+                                        className="absolute -top-2.5 -right-2.5 z-30 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white shadow flex items-center justify-center cursor-pointer"
+                                      >
+                                        <X size={11} />
+                                      </button>
+                                      {/* 8 resize handles */}
+                                      {([
+                                        ['nw', '-top-1.5 -left-1.5 cursor-nwse-resize'],
+                                        ['n', '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize'],
+                                        ['ne', '-top-1.5 -right-1.5 cursor-nesw-resize'],
+                                        ['e', 'top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize'],
+                                        ['se', '-bottom-1.5 -right-1.5 cursor-nwse-resize'],
+                                        ['s', '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize'],
+                                        ['sw', '-bottom-1.5 -left-1.5 cursor-nesw-resize'],
+                                        ['w', 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize'],
+                                      ] as Array<[AnnotHandle, string]>).map(([h, cls]) => (
+                                        <div
+                                          key={h}
+                                          onPointerDown={(ev) => beginAnnotEdit(ev, ann, h)}
+                                          className={`absolute w-3 h-3 rounded-full bg-white border-2 border-[#8A6520] shadow-sm ${cls}`}
+                                        />
+                                      ))}
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
                     )}

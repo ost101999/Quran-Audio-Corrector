@@ -82,6 +82,27 @@ declare global {
         size?: number;
         sourcePdfPath?: string;
       }>;
+      saveTrackerAnnotations?: (payload: {
+        sourcePdfPath?: string;
+        annotations: Array<{
+          stdPage: number;
+          tool: 'white-box' | 'yellow-marker' | 'blue-marker';
+          nx1: number;
+          ny1: number;
+          nx2: number;
+          ny2: number;
+        }>;
+      }) => Promise<{
+        ok: boolean;
+        written?: number;
+        reason?: string;
+        error?: string;
+        xodoClosed?: boolean;
+        xodoCopySynced?: boolean;
+        mtimeMs?: number;
+        size?: number;
+        sourcePdfPath?: string;
+      }>;
       trackerSetSurah?: (surah: number) => Promise<any>;
       trackerSetPage?: (page: number) => Promise<any>;
       trackerJumpToWord?: (flatIdx: number) => Promise<any>;
