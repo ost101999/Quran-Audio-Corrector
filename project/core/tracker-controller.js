@@ -100,6 +100,7 @@ function createTrackerController({
     let active = false;
     let currentStudent = { id: '', name: '', sourcePdfPath: '' };
     let lastTrackedMushafKey = '';
+    const lastCursorByMushaf = new Map(); // normalized mushafKey -> { cursorIdx, page }
     let asrStatus = { state: 'stopped', device: '', loadMs: 0, error: '' };
     let ringChunks = [];
     let ringByteLen = 0;
@@ -289,11 +290,26 @@ function createTrackerController({
 
         const nextKey = normalizeMushafKey(mushafKey, student || currentStudent);
         const isDifferentMushaf = Boolean(nextKey && lastTrackedMushafKey && nextKey !== lastTrackedMushafKey);
+        if (isDifferentMushaf && session && lastTrackedMushafKey) {
+            const prevPos = session.getPositionState?.();
+            if (prevPos?.locked && Number.isInteger(prevPos.cursorIdx) && prevPos.cursorIdx >= 0) {
+                lastCursorByMushaf.set(lastTrackedMushafKey, {
+                    cursorIdx: prevPos.cursorIdx,
+                    page: prevPos.page || 1,
+                });
+            }
+        }
         if (!session || isDifferentMushaf || Number.isInteger(startPage) || Number.isInteger(startSurah)) {
             session = createSession({
                 startPage: Number.isInteger(startPage) ? startPage : undefined,
                 startSurah: Number.isInteger(startSurah) ? startSurah : undefined,
             });
+            if (!Number.isInteger(startPage) && !Number.isInteger(startSurah) && nextKey && lastCursorByMushaf.has(nextKey)) {
+                const saved = lastCursorByMushaf.get(nextKey);
+                if (saved && Number.isInteger(saved.cursorIdx) && saved.cursorIdx >= 0) {
+                    session.jumpToWordIdx(saved.cursorIdx, true, false);
+                }
+            }
         } else {
             session.prepareResume?.();
         }
@@ -392,6 +408,16 @@ function createTrackerController({
         }
         clearAudioRing();
 
+        if (session && lastTrackedMushafKey) {
+            const curPos = session.getPositionState?.();
+            if (curPos?.locked && Number.isInteger(curPos.cursorIdx) && curPos.cursorIdx >= 0) {
+                lastCursorByMushaf.set(lastTrackedMushafKey, {
+                    cursorIdx: curPos.cursorIdx,
+                    page: curPos.page || 1,
+                });
+            }
+        }
+
         let saveResult = { ok: true, written: 0 };
         if (!TRACKING_ONLY_MODE && wasActive && saveToPdf && session && currentStudent.sourcePdfPath) {
             const activeMistakes = session.getActiveMistakes();
@@ -438,13 +464,9 @@ function createTrackerController({
             sourcePdfPath: student?.sourcePdfPath || '',
         };
         const newKey = normalizeMushafKey('', currentStudent);
-        // Never destroy an active live tracking session when background polling detects another window/tab;
-        // only reset the cached session while idle so the next G2 open starts fresh for a genuinely new Mushaf.
-        if (!active && newKey && lastTrackedMushafKey && newKey !== lastTrackedMushafKey) {
-            appendDebugLog('student-mushaf-changed-idle', { prevKey: lastTrackedMushafKey, newKey });
-            session = null;
-            lastTrackedMushafKey = newKey;
-        } else if (!lastTrackedMushafKey && newKey) {
+        // Never destroy the cached tracking session during background polling or HUD summon;
+        // start() handles switching/resuming explicitly when G2 reopens, preserving last tracked page.
+        if (!lastTrackedMushafKey && newKey) {
             lastTrackedMushafKey = newKey;
         }
         if (active) emitState();

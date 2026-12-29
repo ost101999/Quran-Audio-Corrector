@@ -1459,18 +1459,6 @@ export default function TrackerMushafView() {
     const clickX = ev.clientX - rect.left;
     const clickY = ev.clientY - rect.top;
 
-    if (
-      isOffTrack &&
-      canAcceptOffTrackJump &&
-      pdfBand.visible &&
-      clickY >= pdfBand.bandTop &&
-      clickY <= pdfBand.bandTop + pdfBand.bandHeight
-    ) {
-      ev.stopPropagation();
-      acceptOffTrackJump();
-      return;
-    }
-
     if (mushafLines.length === 0) return;
     const relY = clickY / Math.max(1, rect.height);
     const relX = clickX / Math.max(1, rect.width);
@@ -1500,7 +1488,7 @@ export default function TrackerMushafView() {
       cancelPeek(false);
       void window.correctorAPI?.trackerJumpToWord?.(flatIdx);
     }
-  }, [pdfImgRect, pdfPageData, isOffTrack, canAcceptOffTrackJump, pdfBand, mushafLines, displayedPage, acceptOffTrackJump, cancelPeek]);
+  }, [pdfImgRect, pdfPageData, mushafLines, displayedPage, cancelPeek]);
 
   // Smoothly update floating 3-line 4-sided feathered spotlight centered on activeLineNumber
   useLayoutEffect(() => {
@@ -2537,9 +2525,7 @@ export default function TrackerMushafView() {
                         if (redLongPressFiredRef.current) {
                           redLongPressFiredRef.current = false;
                           ev.stopPropagation();
-                          return;
                         }
-                        if (canAcceptOffTrackJump) acceptOffTrackJump();
                       }}
                       style={{
                         transform: `translate3d(0, ${bandRect.top}px, 0)`,
@@ -2627,13 +2613,11 @@ export default function TrackerMushafView() {
                               if (redLongPressFiredRef.current) {
                                 redLongPressFiredRef.current = false;
                                 ev.stopPropagation();
-                                return;
                               }
-                              if (isActiveLine && canAcceptOffTrackJump) acceptOffTrackJump();
                             }}
                             title={
                               isActiveLine && isOffTrack
-                                ? 'ضغطة: الانتقال للمكان الجديد • ضغطة مطوّلة: بحث قريب'
+                                ? 'ضغطة مطوّلة: بحث قريب (صفحة سابقة وتالية)'
                                 : undefined
                             }
                             className={`mushaf-line-crisp relative z-10 w-full px-1.5 flex items-baseline flex-nowrap whitespace-nowrap leading-[1.48] ${
@@ -2683,11 +2667,6 @@ export default function TrackerMushafView() {
                                     if (redLongPressFiredRef.current) {
                                       redLongPressFiredRef.current = false;
                                       ev.stopPropagation();
-                                      return;
-                                    }
-                                    if (isActiveLine && canAcceptOffTrackJump) {
-                                      ev.stopPropagation();
-                                      acceptOffTrackJump();
                                       return;
                                     }
                                     cancelPeek(false);

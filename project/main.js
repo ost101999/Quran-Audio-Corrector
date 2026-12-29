@@ -845,9 +845,7 @@ async function detectAndSyncActiveStudent({ timeoutMs = 1800, notifyHud = true, 
         }
         const mushafKey = (match?.studentName ? lastActiveStudent.sourcePdfPath : '')
             || match?.sourcePdfPath
-            || detected.filePath
             || (match?.studentName ? (lastActiveStudent.id || lastActiveStudent.name) : '')
-            || detected.title
             || '';
         return { detected, match, mushafKey };
     } catch {
