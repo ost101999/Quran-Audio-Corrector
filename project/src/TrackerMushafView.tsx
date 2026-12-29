@@ -1775,6 +1775,23 @@ export default function TrackerMushafView() {
 
             {/* Left Group: Action Controls (only buttons block drag; empty gap stays draggable) */}
             <div className="flex items-center justify-end gap-1 min-w-0">
+              {totalPendingChanges > 0 && (
+                <button
+                  type="button"
+                  disabled={savingAnnots}
+                  onClick={() => { void savePendingAnnots(); }}
+                  title="حفظ كل التعديلات في PDF وXodo (Ctrl+S)"
+                  className="hud-no-drag h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1.5 leading-none bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white border-0 outline-none ring-0 focus:outline-none focus:ring-0 shadow-sm transition-colors shrink-0 cursor-pointer"
+                >
+                  {savingAnnots ? <Loader2 size={12} className="animate-spin shrink-0" /> : <Save size={12} className="shrink-0" />}
+                  <span className="leading-none -translate-y-[0.5px]">حفظ</span>
+                  <span style={{ fontFamily: TITLE_ACME_FONT_FAMILY }} className="inline-flex items-center leading-none font-normal translate-y-[0.5px]">
+                    <span className="leading-none">(</span>
+                    <span className="px-1 leading-none">{toHindiDigits(totalPendingChanges)}</span>
+                    <span className="leading-none">)</span>
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2232,10 +2249,17 @@ export default function TrackerMushafView() {
                           disabled={totalPendingChanges === 0 || savingAnnots}
                           onClick={() => { void savePendingAnnots(); }}
                           title="حفظ في ملف PDF وXodo (Ctrl+S)"
-                          className="h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white border border-emerald-900/30 transition-colors cursor-pointer"
+                          className="h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1.5 leading-none bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white border-0 outline-none ring-0 focus:outline-none focus:ring-0 transition-colors cursor-pointer"
                         >
-                          {savingAnnots ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
-                          <span>حفظ{totalPendingChanges > 0 ? ` (${toHindiDigits(totalPendingChanges)})` : ''}</span>
+                          {savingAnnots ? <Loader2 size={12} className="animate-spin shrink-0" /> : <Save size={12} className="shrink-0" />}
+                          <span className="leading-none -translate-y-[0.5px]">حفظ</span>
+                          {totalPendingChanges > 0 && (
+                            <span style={{ fontFamily: TITLE_ACME_FONT_FAMILY }} className="inline-flex items-center leading-none font-normal translate-y-[0.5px]">
+                              <span className="leading-none">(</span>
+                              <span className="px-1 leading-none">{toHindiDigits(totalPendingChanges)}</span>
+                              <span className="leading-none">)</span>
+                            </span>
+                          )}
                         </button>
                         <button
                           type="button"
@@ -2248,30 +2272,6 @@ export default function TrackerMushafView() {
                           className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-[#B89452]/20 text-[#5C4520] cursor-pointer"
                         >
                           <X size={13} />
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Subtle Save reminder pill if user has unsaved drawings or bookmark edits */}
-                    {!drawMode && totalPendingChanges > 0 && (
-                      <div className="hud-no-drag absolute top-2 left-2 z-40 flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={savingAnnots}
-                          onClick={() => { void savePendingAnnots(); }}
-                          title="حفظ كل التعديلات في PDF وXodo (Ctrl+S)"
-                          className="h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 bg-emerald-700/95 hover:bg-emerald-800 text-white shadow-lg border border-emerald-900/30 cursor-pointer"
-                        >
-                          {savingAnnots ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
-                          <span>حفظ ({toHindiDigits(totalPendingChanges)})</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDrawMode(true)}
-                          title="العودة لوضع التعديل (D)"
-                          className="h-7 w-7 rounded-lg flex items-center justify-center bg-[#FAF1DA]/95 hover:bg-white text-[#5C4520] shadow-lg border border-[#B89452]/55 cursor-pointer"
-                        >
-                          <Pencil size={12} />
                         </button>
                       </div>
                     )}
