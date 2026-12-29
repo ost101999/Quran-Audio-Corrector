@@ -16,8 +16,6 @@ import {
   Save,
   Search,
   Square,
-  Trash2,
-  Undo2,
   X,
 } from 'lucide-react';
 
@@ -154,7 +152,34 @@ interface PendingAnnotation {
   ny2: number;
 }
 
+interface PendingBookmarkUpdate {
+  outlineIndex: number;
+  expectedTitle: string;
+  targetStdPage?: number;
+  newTitle?: string;
+}
+
 const clampUnit = (v: number) => Math.max(0, Math.min(1, v));
+
+function previewRenameDefaultPageTitle(oldTitle: string, newPage: number): { changed: boolean; title: string } {
+  const raw = String(oldTitle ?? '')
+    .replace(/[\u200e\u200f\u061c\u200b\u200c\u200d\ufeff]/g, '')
+    .replace(/\u00a0/g, ' ');
+  const pageNum = Math.max(1, Math.trunc(Number(newPage) || 1));
+  for (const re of [/^(\s*page\s*)(\d+)(\s*)$/i, /^(\s*p\.?\s*)(\d+)(\s*)$/i]) {
+    const m = re.exec(raw);
+    if (m) return { changed: true, title: `${m[1]}${pageNum}${m[3]}` };
+  }
+  for (const re of [/^(\s*صفحة\s*)([\d٠-٩]+)(\s*)$/, /^(\s*ص\.?\s*)([\d٠-٩]+)(\s*)$/]) {
+    const m = re.exec(raw);
+    if (m) {
+      const ar = /[٠-٩]/.test(m[2]);
+      const fmt = ar ? String(pageNum).replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[Number(d)]) : String(pageNum);
+      return { changed: true, title: `${m[1]}${fmt}${m[3]}` };
+    }
+  }
+  return { changed: false, title: String(oldTitle ?? '') };
+}
 
 function getPdfLineGridSpec(layoutKind: 'mushaf620' | 'mushaf604', stdPage: number) {
   if (layoutKind === 'mushaf620') {
@@ -274,6 +299,9 @@ export default function TrackerMushafView() {
   const [drawMode, setDrawMode] = useState<boolean>(false);
   const [drawTool, setDrawTool] = useState<DrawTool>('white-box');
   const [pendingAnnots, setPendingAnnots] = useState<PendingAnnotation[]>([]);
+  const [pendingBookmarkUpdates, setPendingBookmarkUpdates] = useState<PendingBookmarkUpdate[]>([]);
+  const pendingBookmarkUpdatesRef = useRef<PendingBookmarkUpdate[]>([]);
+  useEffect(() => { pendingBookmarkUpdatesRef.current = pendingBookmarkUpdates; }, [pendingBookmarkUpdates]);
   const [selectedAnnotId, setSelectedAnnotId] = useState<string | null>(null);
   const [draftAnnot, setDraftAnnot] = useState<PendingAnnotation | null>(null);
   const [savingAnnots, setSavingAnnots] = useState<boolean>(false);
@@ -316,6 +344,7 @@ export default function TrackerMushafView() {
   const lastMouseNavAtRef = useRef<number>(0);
   const drawModeRef = useRef<boolean>(false);
   const drawToolRef = useRef<DrawTool>('white-box');
+  const draftAnnotRef = useRef<PendingAnnotation | null>(null);
   const drawDragRef = useRef<{
     kind: 'create' | 'edit';
     handle?: AnnotHandle;
@@ -327,6 +356,7 @@ export default function TrackerMushafView() {
   } | null>(null);
   const savePendingAnnotsRef = useRef<() => Promise<void>>(async () => {});
   const undoPageAnnotRef = useRef<() => void>(() => {});
+  const deleteSelectedAnnotRef = useRef<() => void>(() => {});
   const isPdfDisplayActiveRef = useRef<boolean>(false);
 
   useEffect(() => { drawModeRef.current = drawMode; }, [drawMode]);
@@ -548,15 +578,21 @@ export default function TrackerMushafView() {
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyS' && drawModeRef.current) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyS') {
         e.preventDefault();
         void savePendingAnnotsRef.current();
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyZ' && drawModeRef.current) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyZ') {
         e.preventDefault();
         undoPageAnnotRef.current();
+        return;
+      }
+
+      if ((e.code === 'Delete' || e.code === 'Backspace') && drawModeRef.current) {
+        e.preventDefault();
+        deleteSelectedAnnotRef.current();
         return;
       }
 
@@ -734,6 +770,7 @@ export default function TrackerMushafView() {
       activePdfSourceRef.current = studentPdfPath;
       setBookmarks([]);
       setPendingAnnots([]);
+      setPendingBookmarkUpdates([]);
       setSelectedAnnotId(null);
       setDraftAnnot(null);
       setDrawMode(false);
@@ -796,6 +833,11 @@ export default function TrackerMushafView() {
     setPendingAnnots((prev) => prev.filter((a) => a.id !== id));
     setSelectedAnnotId((cur) => (cur === id ? null : cur));
   }, []);
+  useEffect(() => {
+    deleteSelectedAnnotRef.current = () => {
+      if (selectedAnnotId) deleteAnnotById(selectedAnnotId);
+    };
+  }, [selectedAnnotId, deleteAnnotById]);
 
   useEffect(() => {
     const el = linesContainerRef.current;
@@ -877,43 +919,57 @@ export default function TrackerMushafView() {
     void fetchStudentPdfPage(displayedPage, false);
   }, [viewMode, displayedPage, studentPdfPath, fetchStudentPdfPage]);
 
+  const totalPendingChanges = pendingAnnots.length + pendingBookmarkUpdates.length;
+
   const savePendingAnnots = useCallback(async () => {
-    if (savingAnnots || pendingAnnots.length === 0) return;
+    if (savingAnnots || (pendingAnnots.length === 0 && pendingBookmarkUpdates.length === 0)) return;
     const api = window.correctorAPI;
-    if (!api?.saveTrackerAnnotations) return;
+    if (!api?.saveTrackerAllChanges && !api?.saveTrackerAnnotations) return;
     setSavingAnnots(true);
     try {
-      const res = await api.saveTrackerAnnotations({
-        sourcePdfPath: activePdfPath || undefined,
-        annotations: pendingAnnots.map(({ stdPage, tool, nx1, ny1, nx2, ny2 }) => ({
-          stdPage,
-          tool,
-          nx1,
-          ny1,
-          nx2,
-          ny2,
-        })),
-      });
+      const annPayload = pendingAnnots.map(({ stdPage, tool, nx1, ny1, nx2, ny2 }) => ({
+        stdPage,
+        tool,
+        nx1,
+        ny1,
+        nx2,
+        ny2,
+      }));
+      const res = api.saveTrackerAllChanges
+        ? await api.saveTrackerAllChanges({
+            sourcePdfPath: activePdfPath || undefined,
+            annotations: annPayload,
+            bookmarkUpdates: pendingBookmarkUpdates,
+          })
+        : await api.saveTrackerAnnotations!({
+            sourcePdfPath: activePdfPath || undefined,
+            annotations: annPayload,
+          });
       if (res?.ok) {
-        const count = res.written ?? pendingAnnots.length;
+        const anCount = ('annotationsWritten' in res ? res.annotationsWritten : ('written' in res ? res.written : 0)) ?? 0;
+        const bmCount = ('bookmarksUpdated' in res ? res.bookmarksUpdated : 0) ?? 0;
         setPendingAnnots([]);
+        setPendingBookmarkUpdates([]);
         setSelectedAnnotId(null);
         setDraftAnnot(null);
         pdfCacheRef.current.clear();
         void fetchStudentPdfPage(displayedPage, true);
+        const parts: string[] = [];
+        if (anCount > 0) parts.push(`${toHindiDigits(anCount)} رسم`);
+        if (bmCount > 0) parts.push(`${toHindiDigits(bmCount)} علامة`);
         const xodoNote = res.xodoClosed
           ? ' • أُغلق Xodo للحفظ'
           : (res.xodoCopySynced ? ' • تم التحديث في PDF وXodo' : '');
-        showToast(`تم حفظ ${toHindiDigits(count)} علامة ✓${xodoNote}`, 2200);
+        showToast(`تم حفظ ${parts.join(' + ') || 'التعديلات'} ✓${xodoNote}`, 2200);
       } else {
-        showToast(res?.error || 'تعذر حفظ العلامات في ملف PDF', 2200);
+        showToast(res?.error || 'تعذر حفظ التعديلات في ملف PDF', 2200);
       }
     } catch {
-      showToast('تعذر حفظ العلامات في ملف PDF', 2200);
+      showToast('تعذر حفظ التعديلات في ملف PDF', 2200);
     } finally {
       setSavingAnnots(false);
     }
-  }, [savingAnnots, pendingAnnots, activePdfPath, displayedPage, fetchStudentPdfPage, showToast]);
+  }, [savingAnnots, pendingAnnots, pendingBookmarkUpdates, activePdfPath, displayedPage, fetchStudentPdfPage, showToast]);
   useEffect(() => { savePendingAnnotsRef.current = savePendingAnnots; }, [savePendingAnnots]);
 
   const currentPageAnnots = useMemo(
@@ -933,8 +989,7 @@ export default function TrackerMushafView() {
       startY: ny,
       stageRect,
     };
-    setSelectedAnnotId(null);
-    setDraftAnnot({
+    const initialDraft: PendingAnnotation = {
       id: `draft_${Date.now()}`,
       stdPage: displayedPage,
       tool: drawToolRef.current,
@@ -942,7 +997,10 @@ export default function TrackerMushafView() {
       ny1: ny,
       nx2: nx,
       ny2: ny,
-    });
+    };
+    draftAnnotRef.current = initialDraft;
+    setSelectedAnnotId(null);
+    setDraftAnnot(initialDraft);
     ev.currentTarget.setPointerCapture?.(ev.pointerId);
   }, [drawMode, displayedPage]);
 
@@ -975,13 +1033,17 @@ export default function TrackerMushafView() {
     const ny = clampUnit((ev.clientY - drag.stageRect.top) / Math.max(1, drag.stageRect.height));
 
     if (drag.kind === 'create') {
-      setDraftAnnot((prev) => prev ? {
+      const prev = draftAnnotRef.current;
+      if (!prev) return;
+      const nextDraft: PendingAnnotation = {
         ...prev,
         nx1: Math.min(drag.startX, nx),
         ny1: Math.min(drag.startY, ny),
         nx2: Math.max(drag.startX, nx),
         ny2: Math.max(drag.startY, ny),
-      } : null);
+      };
+      draftAnnotRef.current = nextDraft;
+      setDraftAnnot(nextDraft);
       return;
     }
 
@@ -1017,16 +1079,15 @@ export default function TrackerMushafView() {
     try { ev.currentTarget.releasePointerCapture?.(ev.pointerId); } catch { /* ignore */ }
 
     if (drag.kind === 'create') {
-      setDraftAnnot((prev) => {
-        if (!prev) return null;
-        if (prev.nx2 - prev.nx1 >= 0.012 && prev.ny2 - prev.ny1 >= 0.008) {
-          const id = `pa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-          const created: PendingAnnotation = { ...prev, id };
-          setPendingAnnots((list) => [...list, created]);
-          setSelectedAnnotId(id);
-        }
-        return null;
-      });
+      const finalized = draftAnnotRef.current;
+      draftAnnotRef.current = null;
+      setDraftAnnot(null);
+      if (finalized && finalized.nx2 - finalized.nx1 >= 0.012 && finalized.ny2 - finalized.ny1 >= 0.008) {
+        const id = `pa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const created: PendingAnnotation = { ...finalized, id };
+        setPendingAnnots((list) => [...list, created]);
+        setSelectedAnnotId(id);
+      }
     }
   }, []);
 
@@ -1040,7 +1101,27 @@ export default function TrackerMushafView() {
     void api.getTrackerBookmarks({ sourcePdfPath: activePdfPath || undefined })
       .then((res) => {
         if (!alive) return;
-        setBookmarks(Array.isArray(res?.bookmarks) ? res.bookmarks : []);
+        const loaded = Array.isArray(res?.bookmarks) ? res.bookmarks : [];
+        const pending = pendingBookmarkUpdatesRef.current;
+        if (pending.length === 0) {
+          setBookmarks(loaded);
+        } else {
+          setBookmarks(loaded.map((item, idx) => {
+            const upd = pending.find(u => u.outlineIndex === idx);
+            if (!upd) return item;
+            let nextTitle = item.title;
+            let nextStd = item.stdPage;
+            if (upd.targetStdPage !== undefined) {
+              nextStd = upd.targetStdPage;
+              const auto = previewRenameDefaultPageTitle(nextTitle, upd.targetStdPage);
+              if (auto.changed) nextTitle = auto.title;
+            }
+            if (upd.newTitle !== undefined) {
+              nextTitle = upd.newTitle;
+            }
+            return { ...item, title: nextTitle, stdPage: nextStd };
+          }));
+        }
       })
       .catch(() => {
         if (alive) setBookmarks([]);
@@ -1924,71 +2005,49 @@ export default function TrackerMushafView() {
                       const isUpdating = updatingBookmarkIdx === idx;
                       const isEditingTitle = editingBookmarkIdx === idx;
                       const isAlreadyHere = bm.stdPage != null && bm.stdPage === displayedPage;
-                      const handleUpdateBookmark = async (e: React.MouseEvent<HTMLButtonElement>) => {
+                      const handleUpdateBookmark = (e: React.MouseEvent<HTMLButtonElement>) => {
                         e.stopPropagation();
-                        if (updatingBookmarkIdx !== null || isAlreadyHere) return;
-                        const api = window.correctorAPI;
-                        if (!api?.updateTrackerBookmark) return;
-                        setUpdatingBookmarkIdx(idx);
-                        try {
-                          const res = await api.updateTrackerBookmark({
-                            sourcePdfPath: activePdfPath || undefined,
+                        if (savingAnnots || isAlreadyHere) return;
+                        const targetStd = displayedPage;
+                        const renamed = previewRenameDefaultPageTitle(bm.title, targetStd);
+                        const origTitle = pendingBookmarkUpdates.find(u => u.outlineIndex === idx)?.expectedTitle ?? bm.title;
+                        setPendingBookmarkUpdates((prev) => {
+                          const existing = prev.find(u => u.outlineIndex === idx);
+                          const merged: PendingBookmarkUpdate = {
                             outlineIndex: idx,
-                            expectedTitle: bm.title,
-                            targetStdPage: displayedPage,
-                          });
-                          if (res?.ok) {
-                            const updatedStd = res.stdPage ?? displayedPage;
-                            const updatedPdf = res.pdfPage ?? bm.pdfPage;
-                            const updatedTitle = typeof res.title === 'string' ? res.title : bm.title;
-                            setBookmarks((prev) => prev.map((item, i) => (
-                              i === idx ? { ...item, title: updatedTitle, stdPage: updatedStd, pdfPage: updatedPdf } : item
-                            )));
-                            const nameNote = res.titleChanged && updatedTitle ? ` (${updatedTitle})` : '';
-                            const xodoNote = res.xodoClosed
-                              ? ' • أُغلق Xodo للحفظ'
-                              : (res.xodoCopySynced ? ' • تم التحديث في PDF وXodo' : '');
-                            showToast(`تم نقل العلامة إلى ص ${toHindiDigits(updatedStd)}${nameNote} ✓${xodoNote}`, 2200);
-                          } else {
-                            showToast(res?.error || 'تعذر تحديث العلامة المرجعية', 2200);
-                          }
-                        } catch {
-                          showToast('تعذر تحديث العلامة المرجعية', 2200);
-                        } finally {
-                          setUpdatingBookmarkIdx(null);
-                        }
+                            expectedTitle: existing?.expectedTitle ?? origTitle,
+                            targetStdPage: targetStd,
+                            ...(existing?.newTitle !== undefined ? { newTitle: existing.newTitle } : {}),
+                          };
+                          return [...prev.filter(u => u.outlineIndex !== idx), merged];
+                        });
+                        setBookmarks((prev) => prev.map((item, i) => (
+                          i === idx
+                            ? { ...item, title: renamed.changed ? renamed.title : item.title, stdPage: targetStd }
+                            : item
+                        )));
+                        const nameNote = renamed.changed ? ` (${renamed.title})` : '';
+                        showToast(`اتعدّلت العلامة مؤقتًا لص ${toHindiDigits(targetStd)}${nameNote} — اضغط Ctrl+S للحفظ`, 1900);
                       };
-                      const handleCommitRename = async () => {
+                      const handleCommitRename = () => {
                         const nextTitle = editingBookmarkTitle.trim();
                         setEditingBookmarkIdx(null);
                         if (nextTitle === bm.title.trim()) return;
-                        const api = window.correctorAPI;
-                        if (!api?.updateTrackerBookmark || updatingBookmarkIdx !== null) return;
-                        setUpdatingBookmarkIdx(idx);
-                        try {
-                          const res = await api.updateTrackerBookmark({
-                            sourcePdfPath: activePdfPath || undefined,
+                        const origTitle = pendingBookmarkUpdates.find(u => u.outlineIndex === idx)?.expectedTitle ?? bm.title;
+                        setPendingBookmarkUpdates((prev) => {
+                          const existing = prev.find(u => u.outlineIndex === idx);
+                          const merged: PendingBookmarkUpdate = {
                             outlineIndex: idx,
-                            expectedTitle: bm.title,
+                            expectedTitle: existing?.expectedTitle ?? origTitle,
+                            ...(existing?.targetStdPage !== undefined ? { targetStdPage: existing.targetStdPage } : {}),
                             newTitle: nextTitle,
-                          });
-                          if (res?.ok) {
-                            const savedTitle = typeof res.title === 'string' ? res.title : nextTitle;
-                            setBookmarks((prev) => prev.map((item, i) => (
-                              i === idx ? { ...item, title: savedTitle } : item
-                            )));
-                            const xodoNote = res.xodoClosed
-                              ? ' • أُغلق Xodo للحفظ'
-                              : (res.xodoCopySynced ? ' • تم التحديث في PDF وXodo' : '');
-                            showToast(`تم تغيير الاسم ✓${xodoNote}`, 1800);
-                          } else {
-                            showToast(res?.error || 'تعذر تغيير اسم العلامة', 2200);
-                          }
-                        } catch {
-                          showToast('تعذر تغيير اسم العلامة', 2200);
-                        } finally {
-                          setUpdatingBookmarkIdx(null);
-                        }
+                          };
+                          return [...prev.filter(u => u.outlineIndex !== idx), merged];
+                        });
+                        setBookmarks((prev) => prev.map((item, i) => (
+                          i === idx ? { ...item, title: nextTitle } : item
+                        )));
+                        showToast('اتغيّر الاسم مؤقتًا — اضغط Ctrl+S للحفظ', 1700);
                       };
                       return (
                         <div
@@ -2180,34 +2239,15 @@ export default function TrackerMushafView() {
                           <span className="w-3 h-3 rounded-sm bg-sky-400 border border-sky-700/60 shrink-0" />
                           <span>أزرق</span>
                         </button>
-                        <span className="w-px h-5 bg-[#B89452]/40 mx-0.5" />
                         <button
                           type="button"
-                          disabled={currentPageAnnots.length === 0 || savingAnnots}
-                          onClick={undoPageAnnot}
-                          title="تراجع عن آخر علامة (Ctrl+Z)"
-                          className="h-7 w-7 rounded-lg flex items-center justify-center bg-[#FDF9EE] hover:bg-white disabled:opacity-35 border border-[#B89452]/35 cursor-pointer"
-                        >
-                          <Undo2 size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={currentPageAnnots.length === 0 || savingAnnots}
-                          onClick={clearPageAnnots}
-                          title="مسح علامات هذه الصفحة قبل الحفظ"
-                          className="h-7 w-7 rounded-lg flex items-center justify-center bg-[#FDF9EE] hover:bg-rose-50 hover:text-rose-700 disabled:opacity-35 border border-[#B89452]/35 cursor-pointer"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={pendingAnnots.length === 0 || savingAnnots}
+                          disabled={totalPendingChanges === 0 || savingAnnots}
                           onClick={() => { void savePendingAnnots(); }}
                           title="حفظ في ملف PDF وXodo (Ctrl+S)"
                           className="h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white border border-emerald-900/30 transition-colors cursor-pointer"
                         >
                           {savingAnnots ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
-                          <span>حفظ{pendingAnnots.length > 0 ? ` (${toHindiDigits(pendingAnnots.length)})` : ''}</span>
+                          <span>حفظ{totalPendingChanges > 0 ? ` (${toHindiDigits(totalPendingChanges)})` : ''}</span>
                         </button>
                         <button
                           type="button"
@@ -2224,17 +2264,18 @@ export default function TrackerMushafView() {
                       </div>
                     )}
 
-                    {/* Subtle Save reminder pill if user exits Edit Mode with unsaved marks */}
-                    {!drawMode && pendingAnnots.length > 0 && (
+                    {/* Subtle Save reminder pill if user has unsaved drawings or bookmark edits */}
+                    {!drawMode && totalPendingChanges > 0 && (
                       <div className="hud-no-drag absolute top-2 left-2 z-40 flex items-center gap-1">
                         <button
                           type="button"
                           disabled={savingAnnots}
                           onClick={() => { void savePendingAnnots(); }}
+                          title="حفظ كل التعديلات في PDF وXodo (Ctrl+S)"
                           className="h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 bg-emerald-700/95 hover:bg-emerald-800 text-white shadow-lg border border-emerald-900/30 cursor-pointer"
                         >
                           {savingAnnots ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
-                          <span>حفظ ({toHindiDigits(pendingAnnots.length)})</span>
+                          <span>حفظ ({toHindiDigits(totalPendingChanges)})</span>
                         </button>
                         <button
                           type="button"
@@ -2395,12 +2436,18 @@ export default function TrackerMushafView() {
                             {[...currentPageAnnots, ...(draftAnnot ? [draftAnnot] : [])].map((ann) => {
                               const isDraft = Boolean(draftAnnot && ann.id === draftAnnot.id);
                               const isSelected = drawMode && !isDraft && selectedAnnotId === ann.id;
-                              const bg = ann.tool === 'white-box'
+                              const isWhite = ann.tool === 'white-box';
+                              const bg = isWhite
                                 ? '#FFFFFF'
                                 : ann.tool === 'yellow-marker'
-                                  ? 'rgba(255, 224, 51, 0.48)'
-                                  : 'rgba(77, 171, 255, 0.42)';
-                              const blend = ann.tool === 'white-box' ? 'normal' : 'multiply';
+                                  ? 'rgba(255, 224, 51, 0.44)'
+                                  : 'rgba(77, 171, 255, 0.40)';
+                              const glowShadow = isWhite
+                                ? 'none'
+                                : ann.tool === 'yellow-marker'
+                                  ? '0 0 8px 3px rgba(255, 224, 51, 0.30)'
+                                  : '0 0 8px 3px rgba(77, 171, 255, 0.28)';
+                              const blend = isWhite ? 'normal' : 'multiply';
                               return (
                                 <div
                                   key={ann.id}
@@ -2414,16 +2461,16 @@ export default function TrackerMushafView() {
                                     width: `${Math.max(0.2, (ann.nx2 - ann.nx1) * 100)}%`,
                                     height: `${Math.max(0.2, (ann.ny2 - ann.ny1) * 100)}%`,
                                     backgroundColor: bg,
+                                    boxShadow: glowShadow,
+                                    borderRadius: isWhite ? '0px' : '10px',
                                     mixBlendMode: blend as React.CSSProperties['mixBlendMode'],
                                   }}
                                   className={`absolute ${
                                     drawMode && !isDraft ? 'cursor-move' : 'pointer-events-none'
                                   } ${
-                                    isSelected
-                                      ? 'ring-2 ring-[#8A6520]'
-                                      : drawMode
-                                        ? 'ring-1 ring-dashed ring-[#8A6520]/60'
-                                        : ''
+                                    isSelected && !isWhite
+                                      ? 'ring-2 ring-[#8A6520]/80'
+                                      : ''
                                   }`}
                                 >
                                   {isSelected && (

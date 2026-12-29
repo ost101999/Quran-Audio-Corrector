@@ -37,14 +37,23 @@ test('adds opaque white box, yellow marker, and blue marker preserving existing 
     }
     assert.deepEqual(subtypes, ['/Text', '/Square', '/Highlight', '/Highlight']);
 
-    // Verify white box covers bottom half [40, 0, 360, 300]
+    // Verify white box covers bottom half [40, 0, 360, 300] with zero border/stroke
     const whiteBox = reloaded.context.lookupMaybe(annots.get(1), PDFDict);
     const rectArr = whiteBox.lookup(PDFName.of('Rect'), PDFArray);
     assert.equal(rectArr.get(0).asNumber(), 40);
     assert.equal(rectArr.get(1).asNumber(), 0);
     assert.equal(rectArr.get(2).asNumber(), 360);
     assert.equal(rectArr.get(3).asNumber(), 300);
+    const borderArr = whiteBox.lookup(PDFName.of('Border'), PDFArray);
+    assert.equal(borderArr.get(2).asNumber(), 0);
+    const bsDict = whiteBox.lookupMaybe(PDFName.of('BS'), PDFDict);
+    assert.equal(bsDict.get(PDFName.of('W')).asNumber(), 0);
     assert.ok(whiteBox.get(PDFName.of('AP')));
+
+    // Verify yellow marker has feathered multi-layer appearance stream
+    const yellowMarker = reloaded.context.lookupMaybe(annots.get(2), PDFDict);
+    assert.ok(yellowMarker.get(PDFName.of('AP')));
+    assert.ok(yellowMarker.get(PDFName.of('QuadPoints')));
 });
 
 test('ignores zero-size accidental clicks without modifying PDF', async () => {

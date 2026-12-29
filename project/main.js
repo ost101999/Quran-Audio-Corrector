@@ -1698,6 +1698,85 @@ ipcMain.handle('tracker:save-annotations', async (_event, payload = {}) => {
     }
 });
 
+ipcMain.handle('tracker:save-all-changes', async (_event, payload = {}) => {
+    const explicitPath = String(payload?.sourcePdfPath || '').trim();
+    const pdfPath = (explicitPath && fs.existsSync(explicitPath))
+        ? explicitPath
+        : await resolveCurrentStudentPdfPath();
+    if (!pdfPath || !fs.existsSync(pdfPath)) {
+        return { ok: false, reason: 'NO_PDF', error: 'لم يتم العثور على ملف PDF للطالب' };
+    }
+
+    const annotations = Array.isArray(payload?.annotations) ? payload.annotations : [];
+    const bookmarkUpdates = Array.isArray(payload?.bookmarkUpdates) ? payload.bookmarkUpdates : [];
+    if (annotations.length === 0 && bookmarkUpdates.length === 0) {
+        return { ok: true, bookmarksUpdated: 0, annotationsWritten: 0 };
+    }
+
+    const { updateBookmarkTargetInPdfBytes, isFileLockError } = loadLiveCore('./core/pdf-bookmark-editor');
+    const { addCustomAnnotationsToPdfBytes } = loadLiveCore('./core/pdf-custom-annotator');
+
+    try {
+        const result = await executePdfUpdateWithXodoSync(pdfPath, async (initialBytes) => {
+            let currentBytes = initialBytes;
+            let bookmarksUpdated = 0;
+            let annotationsWritten = 0;
+            const updatedBookmarks = [];
+
+            for (const bm of bookmarkUpdates) {
+                if (!bm || typeof bm !== 'object') continue;
+                const hasTargetPage = bm.targetStdPage !== undefined && bm.targetStdPage !== null && Number.isFinite(Number(bm.targetStdPage));
+                const bmRes = await updateBookmarkTargetInPdfBytes(currentBytes, {
+                    outlineIndex: Number(bm.outlineIndex),
+                    expectedTitle: bm.expectedTitle,
+                    targetStdPage: hasTargetPage ? Math.max(1, Math.min(604, Math.trunc(Number(bm.targetStdPage) || 1))) : undefined,
+                    newTitle: typeof bm.newTitle === 'string' ? bm.newTitle : undefined,
+                });
+                if (bmRes?.ok && bmRes.updatedBytes) {
+                    currentBytes = bmRes.updatedBytes;
+                    bookmarksUpdated++;
+                    updatedBookmarks.push({
+                        outlineIndex: bmRes.outlineIndex,
+                        title: bmRes.title,
+                        stdPage: bmRes.stdPage,
+                        pdfPage: bmRes.pdfPage,
+                    });
+                }
+            }
+
+            if (annotations.length > 0) {
+                const anRes = await addCustomAnnotationsToPdfBytes(currentBytes, annotations);
+                if (anRes?.ok && anRes.updatedBytes) {
+                    currentBytes = anRes.updatedBytes;
+                    annotationsWritten = anRes.written || 0;
+                }
+            }
+
+            if (bookmarksUpdated === 0 && annotationsWritten === 0) {
+                return { ok: true, bookmarksUpdated: 0, annotationsWritten: 0, updatedBookmarks, updatedBytes: null };
+            }
+
+            return {
+                ok: true,
+                bookmarksUpdated,
+                annotationsWritten,
+                updatedBookmarks,
+                updatedBytes: currentBytes,
+            };
+        });
+
+        return result;
+    } catch (err) {
+        return {
+            ok: false,
+            reason: err?.code || 'SAVE_ALL_FAILED',
+            error: isFileLockError(err)
+                ? 'الملف مقفول من برنامج آخر، أغلقه ثم حاول مرة أخرى'
+                : (err?.message || 'تعذر حفظ التعديلات في ملف PDF'),
+        };
+    }
+});
+
 ipcMain.handle('tracker:set-surah', async (_event, surah) => {
     return trackerController ? trackerController.setManualSurah(surah) : null;
 });
