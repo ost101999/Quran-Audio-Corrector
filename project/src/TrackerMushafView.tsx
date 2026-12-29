@@ -1784,11 +1784,11 @@ export default function TrackerMushafView() {
                   className="hud-no-drag h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1.5 leading-none bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white border-0 outline-none ring-0 focus:outline-none focus:ring-0 shadow-sm transition-colors shrink-0 cursor-pointer"
                 >
                   {savingAnnots ? <Loader2 size={12} className="animate-spin shrink-0" /> : <Save size={12} className="shrink-0" />}
-                  <span className="leading-none -translate-y-[0.5px]">حفظ</span>
-                  <span style={{ fontFamily: TITLE_ACME_FONT_FAMILY }} className="inline-flex items-center leading-none font-normal translate-y-[0.5px]">
-                    <span className="leading-none">(</span>
-                    <span className="px-1 leading-none">{toHindiDigits(totalPendingChanges)}</span>
-                    <span className="leading-none">)</span>
+                  <span className="leading-none translate-y-[0.5px]">حفظ</span>
+                  <span className="inline-flex items-center leading-none font-normal">
+                    <span className="leading-none -translate-y-[1px]">(</span>
+                    <span className="px-1 leading-none translate-y-[0.5px]">{toHindiDigits(totalPendingChanges)}</span>
+                    <span className="leading-none -translate-y-[1px]">)</span>
                   </span>
                 </button>
               )}
@@ -2252,12 +2252,12 @@ export default function TrackerMushafView() {
                           className="h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1.5 leading-none bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white border-0 outline-none ring-0 focus:outline-none focus:ring-0 transition-colors cursor-pointer"
                         >
                           {savingAnnots ? <Loader2 size={12} className="animate-spin shrink-0" /> : <Save size={12} className="shrink-0" />}
-                          <span className="leading-none -translate-y-[0.5px]">حفظ</span>
+                          <span className="leading-none translate-y-[0.5px]">حفظ</span>
                           {totalPendingChanges > 0 && (
-                            <span style={{ fontFamily: TITLE_ACME_FONT_FAMILY }} className="inline-flex items-center leading-none font-normal translate-y-[0.5px]">
-                              <span className="leading-none">(</span>
-                              <span className="px-1 leading-none">{toHindiDigits(totalPendingChanges)}</span>
-                              <span className="leading-none">)</span>
+                            <span className="inline-flex items-center leading-none font-normal">
+                              <span className="leading-none -translate-y-[1px]">(</span>
+                              <span className="px-1 leading-none translate-y-[0.5px]">{toHindiDigits(totalPendingChanges)}</span>
+                              <span className="leading-none -translate-y-[1px]">)</span>
                             </span>
                           )}
                         </button>

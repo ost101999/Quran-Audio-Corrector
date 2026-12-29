@@ -1569,7 +1569,14 @@ async function executePdfUpdateWithXodoSync(pdfPath, mutateBytesFn) {
 
         let syncedCopy = false;
         if (xodoCopyPath && normalizeText(xodoCopyPath) !== normalizeText(pdfPath) && fs.existsSync(xodoCopyPath)) {
+            let origCopyStat = null;
+            try { origCopyStat = fs.statSync(xodoCopyPath); } catch { /* ignore */ }
             writeFileAtomicallyWithRetry(xodoCopyPath, editRes.updatedBytes);
+            // Restore the shadow copy's original mtime so Xodo does NOT think it has unsaved changes
+            // (which would otherwise trigger the "Conflicting Documents" dialog on reopen).
+            if (origCopyStat) {
+                try { fs.utimesSync(xodoCopyPath, origCopyStat.atime, origCopyStat.mtime); } catch { /* ignore */ }
+            }
             syncedCopy = true;
         }
 
