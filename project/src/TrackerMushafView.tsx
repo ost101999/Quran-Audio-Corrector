@@ -514,14 +514,14 @@ export default function TrackerMushafView() {
         return;
       }
 
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'ArrowRight' || e.key === 'BrowserForward')) {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'ArrowRight' || e.key === 'BrowserBack')) {
         e.preventDefault();
         const cur = displayedPageRef.current;
         if (cur < 604) peekPage(cur + 1);
         return;
       }
 
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'ArrowLeft' || e.key === 'BrowserBack')) {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'ArrowLeft' || e.key === 'BrowserForward')) {
         e.preventDefault();
         const cur = displayedPageRef.current;
         if (cur > 1) peekPage(cur - 1);
@@ -551,11 +551,11 @@ export default function TrackerMushafView() {
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      if (e.button === 4) {
+      if (e.button === 3) {
         e.preventDefault();
         e.stopPropagation();
         stepPageByMouse(1);
-      } else if (e.button === 3) {
+      } else if (e.button === 4) {
         e.preventDefault();
         e.stopPropagation();
         stepPageByMouse(-1);

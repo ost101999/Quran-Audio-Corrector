@@ -786,7 +786,7 @@ function ensureTrackerWindow() {
         if (cmd === 'browser-backward' || cmd === 'browser-forward') {
             ev.preventDefault();
             if (trackerWindow && !trackerWindow.isDestroyed()) {
-                trackerWindow.webContents.send('tracker:nav-page', cmd === 'browser-forward' ? 1 : -1);
+                trackerWindow.webContents.send('tracker:nav-page', cmd === 'browser-backward' ? 1 : -1);
             }
         }
     });
