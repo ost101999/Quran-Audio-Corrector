@@ -2004,9 +2004,9 @@ export default function TrackerMushafView() {
                       const rawTitle = bm.title.trim();
                       const cleanTitle = rawTitle.replace(/^[ـ\s\-_=]+|[ـ\s\-_=]+$/g, '').trim();
                       const isBlankBookmark = rawTitle.length === 0;
-                      const isSectionHeader = !isBlankBookmark && (/^ـ{3,}/.test(rawTitle) || /الحفظ|المراجعة|الجديد/.test(cleanTitle));
+                      const isSectionHeader = !isBlankBookmark && (/^ـ{3,}/.test(rawTitle) || /الحفظ|المراجعة|الجديد|القراءة|التلاوة|التسميع|التجويد|الورد/.test(cleanTitle));
                       const displayLabel = isBlankBookmark ? '' : (cleanTitle || rawTitle);
-                      const isCurrent = !isBlankBookmark && bm.stdPage != null && bm.stdPage === displayedPage;
+                      const isCurrent = !isBlankBookmark && !isSectionHeader && bm.stdPage != null && bm.stdPage === displayedPage;
                       const isUpdating = updatingBookmarkIdx === idx;
                       const isEditingTitle = editingBookmarkIdx === idx;
                       const isAlreadyHere = bm.stdPage != null && bm.stdPage === displayedPage;
@@ -2108,7 +2108,7 @@ export default function TrackerMushafView() {
                               <span dir="auto" className="text-xs truncate flex-1 min-w-0">
                                 {displayLabel || '\u00A0'}
                               </span>
-                              {!isBlankBookmark && bm.stdPage != null && (
+                              {!isBlankBookmark && !isSectionHeader && bm.stdPage != null && (
                                 <span
                                   style={{ fontFamily: DIGITS_FONT_FAMILY }}
                                   className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#B89452]/18 text-[#5C4520] tabular-nums"
@@ -2133,33 +2133,35 @@ export default function TrackerMushafView() {
                               <Pencil size={11} />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            disabled={updatingBookmarkIdx !== null || isAlreadyHere}
-                            onClick={handleUpdateBookmark}
-                            title={
-                              isAlreadyHere
-                                ? 'مضبوطة على الصفحة الحالية'
-                                : `نقل العلامة إلى الصفحة الحالية (${toHindiDigits(displayedPage)})`
-                            }
-                            className={`shrink-0 w-6 h-6 rounded-md flex items-center justify-center transition-all ${
-                              isUpdating
-                                ? 'opacity-100 bg-[#B89452]/20 text-[#6B4A14]'
-                                : isAlreadyHere
-                                  ? 'opacity-70 text-emerald-700 cursor-default'
-                                  : isBlankBookmark
-                                    ? 'opacity-0 group-hover/bm:opacity-80 hover:!opacity-100 hover:bg-[#B89452]/25 text-[#6B4A14] cursor-pointer'
-                                    : 'opacity-55 group-hover/bm:opacity-100 hover:bg-[#B89452]/25 text-[#6B4A14] cursor-pointer'
-                            }`}
-                          >
-                            {isUpdating ? (
-                              <Loader2 size={12} className="animate-spin" />
-                            ) : isAlreadyHere ? (
-                              <Check size={12} />
-                            ) : (
-                              <MapPin size={12} />
-                            )}
-                          </button>
+                          {!isSectionHeader && (
+                            <button
+                              type="button"
+                              disabled={updatingBookmarkIdx !== null || isAlreadyHere}
+                              onClick={handleUpdateBookmark}
+                              title={
+                                isAlreadyHere
+                                  ? 'مضبوطة على الصفحة الحالية'
+                                  : `نقل العلامة إلى الصفحة الحالية (${toHindiDigits(displayedPage)})`
+                              }
+                              className={`shrink-0 w-6 h-6 rounded-md flex items-center justify-center transition-all ${
+                                isUpdating
+                                  ? 'opacity-100 bg-[#B89452]/20 text-[#6B4A14]'
+                                  : isAlreadyHere
+                                    ? 'opacity-70 text-emerald-700 cursor-default'
+                                    : isBlankBookmark
+                                      ? 'opacity-0 group-hover/bm:opacity-80 hover:!opacity-100 hover:bg-[#B89452]/25 text-[#6B4A14] cursor-pointer'
+                                      : 'opacity-55 group-hover/bm:opacity-100 hover:bg-[#B89452]/25 text-[#6B4A14] cursor-pointer'
+                              }`}
+                            >
+                              {isUpdating ? (
+                                <Loader2 size={12} className="animate-spin" />
+                              ) : isAlreadyHere ? (
+                                <Check size={12} />
+                              ) : (
+                                <MapPin size={12} />
+                              )}
+                            </button>
+                          )}
                         </div>
                       );
                     })
