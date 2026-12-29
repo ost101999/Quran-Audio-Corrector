@@ -159,6 +159,19 @@ interface PendingBookmarkUpdate {
   newTitle?: string;
 }
 
+interface ExistingPdfAnnotation {
+  stdPage: number;
+  annotIndex: number;
+  subtype: string;
+  nm: string;
+  nx1: number;
+  ny1: number;
+  nx2: number;
+  ny2: number;
+}
+
+const existingAnnotKey = (a: { stdPage: number; annotIndex: number }) => `${a.stdPage}:${a.annotIndex}`;
+
 const clampUnit = (v: number) => Math.max(0, Math.min(1, v));
 
 function previewRenameDefaultPageTitle(oldTitle: string, newPage: number): { changed: boolean; title: string } {
@@ -302,6 +315,13 @@ export default function TrackerMushafView() {
   const [pendingBookmarkUpdates, setPendingBookmarkUpdates] = useState<PendingBookmarkUpdate[]>([]);
   const pendingBookmarkUpdatesRef = useRef<PendingBookmarkUpdate[]>([]);
   useEffect(() => { pendingBookmarkUpdatesRef.current = pendingBookmarkUpdates; }, [pendingBookmarkUpdates]);
+  const [existingPageAnnots, setExistingPageAnnots] = useState<ExistingPdfAnnotation[]>([]);
+  const [pendingAnnotDeletions, setPendingAnnotDeletions] = useState<ExistingPdfAnnotation[]>([]);
+  const [selectedExistingKey, setSelectedExistingKey] = useState<string | null>(null);
+  const existingPageAnnotsRef = useRef<ExistingPdfAnnotation[]>([]);
+  const pendingAnnotDeletionsRef = useRef<ExistingPdfAnnotation[]>([]);
+  useEffect(() => { existingPageAnnotsRef.current = existingPageAnnots; }, [existingPageAnnots]);
+  useEffect(() => { pendingAnnotDeletionsRef.current = pendingAnnotDeletions; }, [pendingAnnotDeletions]);
   const [selectedAnnotId, setSelectedAnnotId] = useState<string | null>(null);
   const [draftAnnot, setDraftAnnot] = useState<PendingAnnotation | null>(null);
   const [savingAnnots, setSavingAnnots] = useState<boolean>(false);
@@ -565,6 +585,7 @@ export default function TrackerMushafView() {
           e.preventDefault();
           setDrawMode(false);
           setSelectedAnnotId(null);
+          setSelectedExistingKey(null);
           setDraftAnnot(null);
           return;
         }
@@ -620,6 +641,7 @@ export default function TrackerMushafView() {
             showToast('وضع التعديل مفعّل — ارسم على الصفحة (D للخروج)', 1400);
           } else {
             setSelectedAnnotId(null);
+            setSelectedExistingKey(null);
             setDraftAnnot(null);
             showToast('تم إغلاق وضع التعديل', 950);
           }
@@ -771,7 +793,10 @@ export default function TrackerMushafView() {
       setBookmarks([]);
       setPendingAnnots([]);
       setPendingBookmarkUpdates([]);
+      setExistingPageAnnots([]);
+      setPendingAnnotDeletions([]);
       setSelectedAnnotId(null);
+      setSelectedExistingKey(null);
       setDraftAnnot(null);
       setDrawMode(false);
       if (pdfPageData && nextNorm && pdfPageData.sourcePdfPath && norm(pdfPageData.sourcePdfPath) !== nextNorm) {
@@ -814,30 +839,51 @@ export default function TrackerMushafView() {
   useEffect(() => { isPdfDisplayActiveRef.current = isPdfDisplayActive; }, [isPdfDisplayActive]);
 
   const undoPageAnnot = useCallback(() => {
-    setPendingAnnots((prev) => {
+    const hasNewOnPage = pendingAnnots.some((a) => a.stdPage === displayedPage);
+    if (hasNewOnPage) {
+      setPendingAnnots((prev) => {
+        const idx = [...prev].map((a, i) => (a.stdPage === displayedPage ? i : -1)).filter(i => i >= 0).pop();
+        if (idx === undefined) return prev;
+        setSelectedAnnotId(null);
+        return prev.filter((_, i) => i !== idx);
+      });
+      return;
+    }
+    setPendingAnnotDeletions((prev) => {
       const idx = [...prev].map((a, i) => (a.stdPage === displayedPage ? i : -1)).filter(i => i >= 0).pop();
       if (idx === undefined) return prev;
-      const next = prev.filter((_, i) => i !== idx);
-      setSelectedAnnotId(null);
-      return next;
+      showToast('تم التراجع عن حذف العلامة', 1100);
+      return prev.filter((_, i) => i !== idx);
     });
-  }, [displayedPage]);
+  }, [displayedPage, pendingAnnots, showToast]);
   useEffect(() => { undoPageAnnotRef.current = undoPageAnnot; }, [undoPageAnnot]);
-
-  const clearPageAnnots = useCallback(() => {
-    setPendingAnnots((prev) => prev.filter((a) => a.stdPage !== displayedPage));
-    setSelectedAnnotId(null);
-  }, [displayedPage]);
 
   const deleteAnnotById = useCallback((id: string) => {
     setPendingAnnots((prev) => prev.filter((a) => a.id !== id));
     setSelectedAnnotId((cur) => (cur === id ? null : cur));
   }, []);
+
+  const queueExistingAnnotDeletion = useCallback((target: ExistingPdfAnnotation) => {
+    const key = existingAnnotKey(target);
+    setPendingAnnotDeletions((prev) => (
+      prev.some((d) => existingAnnotKey(d) === key) ? prev : [...prev, target]
+    ));
+    setSelectedExistingKey((cur) => (cur === key ? null : cur));
+    showToast('تم تحديد العلامة للحذف — اضغط Ctrl+S للتأكيد', 1600);
+  }, [showToast]);
+
   useEffect(() => {
     deleteSelectedAnnotRef.current = () => {
-      if (selectedAnnotId) deleteAnnotById(selectedAnnotId);
+      if (selectedAnnotId) {
+        deleteAnnotById(selectedAnnotId);
+        return;
+      }
+      if (selectedExistingKey) {
+        const found = existingPageAnnotsRef.current.find((a) => existingAnnotKey(a) === selectedExistingKey);
+        if (found) queueExistingAnnotDeletion(found);
+      }
     };
-  }, [selectedAnnotId, deleteAnnotById]);
+  }, [selectedAnnotId, selectedExistingKey, deleteAnnotById, queueExistingAnnotDeletion]);
 
   useEffect(() => {
     const el = linesContainerRef.current;
@@ -919,10 +965,36 @@ export default function TrackerMushafView() {
     void fetchStudentPdfPage(displayedPage, false);
   }, [viewMode, displayedPage, studentPdfPath, fetchStudentPdfPage]);
 
-  const totalPendingChanges = pendingAnnots.length + pendingBookmarkUpdates.length;
+  const totalPendingChanges = pendingAnnots.length + pendingBookmarkUpdates.length + pendingAnnotDeletions.length;
+
+  // Load existing PDF annotations on the current page when Edit Mode ('D') is active
+  useEffect(() => {
+    if (!drawMode || !isPdfDisplayActive) {
+      setSelectedExistingKey(null);
+      return;
+    }
+    const api = window.correctorAPI;
+    if (!api?.listTrackerPageAnnotations) return;
+    let alive = true;
+    setSelectedExistingKey(null);
+    void api.listTrackerPageAnnotations({
+      sourcePdfPath: activePdfPath || undefined,
+      page: displayedPage,
+    })
+      .then((res) => {
+        if (!alive) return;
+        setExistingPageAnnots(Array.isArray(res?.annotations) ? res.annotations : []);
+      })
+      .catch(() => {
+        if (alive) setExistingPageAnnots([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [drawMode, isPdfDisplayActive, displayedPage, activePdfPath, pdfPageData?.mtimeMs]);
 
   const savePendingAnnots = useCallback(async () => {
-    if (savingAnnots || (pendingAnnots.length === 0 && pendingBookmarkUpdates.length === 0)) return;
+    if (savingAnnots || (pendingAnnots.length === 0 && pendingBookmarkUpdates.length === 0 && pendingAnnotDeletions.length === 0)) return;
     const api = window.correctorAPI;
     if (!api?.saveTrackerAllChanges && !api?.saveTrackerAnnotations) return;
     setSavingAnnots(true);
@@ -935,10 +1007,17 @@ export default function TrackerMushafView() {
         nx2,
         ny2,
       }));
+      const delPayload = pendingAnnotDeletions.map(({ stdPage, annotIndex, nm, subtype }) => ({
+        stdPage,
+        annotIndex,
+        nm,
+        subtype,
+      }));
       const res = api.saveTrackerAllChanges
         ? await api.saveTrackerAllChanges({
             sourcePdfPath: activePdfPath || undefined,
             annotations: annPayload,
+            annotationDeletions: delPayload,
             bookmarkUpdates: pendingBookmarkUpdates,
           })
         : await api.saveTrackerAnnotations!({
@@ -947,15 +1026,19 @@ export default function TrackerMushafView() {
           });
       if (res?.ok) {
         const anCount = ('annotationsWritten' in res ? res.annotationsWritten : ('written' in res ? res.written : 0)) ?? 0;
+        const delCount = ('annotationsDeleted' in res ? res.annotationsDeleted : 0) ?? 0;
         const bmCount = ('bookmarksUpdated' in res ? res.bookmarksUpdated : 0) ?? 0;
         setPendingAnnots([]);
         setPendingBookmarkUpdates([]);
+        setPendingAnnotDeletions([]);
         setSelectedAnnotId(null);
+        setSelectedExistingKey(null);
         setDraftAnnot(null);
         pdfCacheRef.current.clear();
         void fetchStudentPdfPage(displayedPage, true);
         const parts: string[] = [];
         if (anCount > 0) parts.push(`${toHindiDigits(anCount)} رسم`);
+        if (delCount > 0) parts.push(`حذف ${toHindiDigits(delCount)}`);
         if (bmCount > 0) parts.push(`${toHindiDigits(bmCount)} علامة`);
         const xodoNote = res.xodoClosed
           ? ' • أُغلق Xodo للحفظ'
@@ -969,7 +1052,7 @@ export default function TrackerMushafView() {
     } finally {
       setSavingAnnots(false);
     }
-  }, [savingAnnots, pendingAnnots, pendingBookmarkUpdates, activePdfPath, displayedPage, fetchStudentPdfPage, showToast]);
+  }, [savingAnnots, pendingAnnots, pendingBookmarkUpdates, pendingAnnotDeletions, activePdfPath, displayedPage, fetchStudentPdfPage, showToast]);
   useEffect(() => { savePendingAnnotsRef.current = savePendingAnnots; }, [savePendingAnnots]);
 
   const currentPageAnnots = useMemo(
@@ -1087,6 +1170,25 @@ export default function TrackerMushafView() {
         const created: PendingAnnotation = { ...finalized, id };
         setPendingAnnots((list) => [...list, created]);
         setSelectedAnnotId(id);
+        setSelectedExistingKey(null);
+      } else {
+        // Simple click (not a drag): check if user clicked an existing PDF/Xodo annotation to select it for Delete
+        const pad = 0.006;
+        const deletedKeys = new Set(pendingAnnotDeletionsRef.current.map(existingAnnotKey));
+        const hits = existingPageAnnotsRef.current.filter((a) => (
+          !deletedKeys.has(existingAnnotKey(a)) &&
+          drag.startX >= a.nx1 - pad &&
+          drag.startX <= a.nx2 + pad &&
+          drag.startY >= a.ny1 - pad &&
+          drag.startY <= a.ny2 + pad
+        ));
+        if (hits.length > 0) {
+          hits.sort((a, b) => ((a.nx2 - a.nx1) * (a.ny2 - a.ny1)) - ((b.nx2 - b.nx1) * (b.ny2 - b.ny1)));
+          setSelectedExistingKey(existingAnnotKey(hits[0]));
+          setSelectedAnnotId(null);
+        } else {
+          setSelectedExistingKey(null);
+        }
       }
     }
   }, []);
@@ -2418,6 +2520,49 @@ export default function TrackerMushafView() {
                             }}
                             className="pointer-events-none absolute inset-x-0 top-0"
                           />
+                        )}
+
+                        {/* Layer 4a: Existing PDF/Xodo annotations selection & pending-delete indicators */}
+                        {(selectedExistingKey || pendingAnnotDeletions.some(d => d.stdPage === displayedPage)) && (
+                          <div className="pointer-events-none absolute inset-0 z-20">
+                            {existingPageAnnots.map((ex) => {
+                              const key = existingAnnotKey(ex);
+                              const isDeleted = pendingAnnotDeletions.some((d) => existingAnnotKey(d) === key);
+                              const isSel = drawMode && selectedExistingKey === key && !isDeleted;
+                              if (!isDeleted && !isSel) return null;
+                              return (
+                                <div
+                                  key={`ex_${key}`}
+                                  style={{
+                                    left: `${ex.nx1 * 100}%`,
+                                    top: `${ex.ny1 * 100}%`,
+                                    width: `${Math.max(0.4, (ex.nx2 - ex.nx1) * 100)}%`,
+                                    height: `${Math.max(0.4, (ex.ny2 - ex.ny1) * 100)}%`,
+                                  }}
+                                  className={`absolute rounded-sm transition-all ${
+                                    isDeleted
+                                      ? 'bg-white/70 border border-dashed border-rose-400/80'
+                                      : 'bg-rose-500/12 ring-2 ring-rose-500/90'
+                                  }`}
+                                >
+                                  {isSel && (
+                                    <button
+                                      type="button"
+                                      onPointerDown={(ev) => ev.stopPropagation()}
+                                      onClick={(ev) => {
+                                        ev.stopPropagation();
+                                        queueExistingAnnotDeletion(ex);
+                                      }}
+                                      title="حذف العلامة القديمة (Delete)"
+                                      className="pointer-events-auto absolute -top-2.5 -right-2.5 z-30 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white shadow flex items-center justify-center cursor-pointer"
+                                    >
+                                      <X size={11} />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
 
                         {/* Layer 4: Pending custom annotations (white boxes, yellow & blue markers) */}

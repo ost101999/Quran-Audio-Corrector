@@ -1,4 +1,17 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
+
+# Auto-minimize the dev console window immediately so it stays out of the way in the taskbar
+try {
+    Add-Type -Name WinConsoleMin -Namespace DevLive -MemberDefinition @'
+        [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+'@ -ErrorAction SilentlyContinue
+    $hWnd = [DevLive.WinConsoleMin]::GetConsoleWindow()
+    if ($hWnd -ne [IntPtr]::Zero) {
+        [void][DevLive.WinConsoleMin]::ShowWindow($hWnd, 6)
+    }
+} catch {}
+
 $proj = Split-Path -Parent $MyInvocation.MyCommand.Path
 $appRoot = Split-Path -Parent $proj
 $installDir = Join-Path $env:LOCALAPPDATA "Programs\quran-audio-corrector"

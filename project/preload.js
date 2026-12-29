@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('correctorAPI', {
     getTrackerBookmarks: (payload) => ipcRenderer.invoke('tracker:get-bookmarks', payload),
     updateTrackerBookmark: (payload) => ipcRenderer.invoke('tracker:update-bookmark', payload),
     saveTrackerAnnotations: (payload) => ipcRenderer.invoke('tracker:save-annotations', payload),
+    listTrackerPageAnnotations: (payload) => ipcRenderer.invoke('tracker:list-page-annotations', payload),
     saveTrackerAllChanges: (payload) => ipcRenderer.invoke('tracker:save-all-changes', payload),
     trackerSetSurah: (surah) => ipcRenderer.invoke('tracker:set-surah', surah),
     trackerSetPage: (page) => ipcRenderer.invoke('tracker:set-page', page),

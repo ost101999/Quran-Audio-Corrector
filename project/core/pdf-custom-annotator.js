@@ -1,4 +1,4 @@
-const { PDFDocument, PDFName, PDFRawStream, PDFString, PDFHexString } = require('pdf-lib');
+const { PDFDocument, PDFName, PDFArray, PDFDict, PDFRawStream, PDFString, PDFHexString } = require('pdf-lib');
 const { mapStdPageToPdfPage } = require('./tracker-pdf-renderer');
 
 const CUSTOM_ANNOT_AUTHOR = 'QuranAudioCorrector';
@@ -238,7 +238,155 @@ async function addCustomAnnotationsToPdfBytes(pdfBytes, annotations = [], { page
     };
 }
 
+const NON_EDITABLE_SUBTYPES = new Set(['/Link', '/Widget', '/Popup']);
+
+function decodePdfTextField(obj, context) {
+    if (!obj) return '';
+    const resolved = context.lookup(obj);
+    if (resolved instanceof PDFString || resolved instanceof PDFHexString) {
+        try { return String(resolved.decodeText() || ''); } catch { return ''; }
+    }
+    return '';
+}
+
+async function listPageAnnotationsFromPdfBytes(pdfBytes, stdPage, { pageOffset = 0 } = {}) {
+    const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+    const totalPages = doc.getPageCount();
+    if (totalPages < 1) {
+        return { ok: false, reason: 'EMPTY_PDF', annotations: [] };
+    }
+    const cleanStd = Math.max(1, Math.min(604, Math.trunc(Number(stdPage) || 1)));
+    const pdfPage = mapStdPageToPdfPage(cleanStd, totalPages, pageOffset);
+    const pageIndex = Math.max(0, Math.min(totalPages - 1, pdfPage - 1));
+    const page = doc.getPage(pageIndex);
+    const box = getPageVisibleBox(page);
+    const annotsArray = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+    if (!annotsArray) {
+        return { ok: true, stdPage: cleanStd, pdfPage, annotations: [] };
+    }
+
+    const items = [];
+    const bw = Math.max(1, box.width);
+    const bh = Math.max(1, box.height);
+    for (let i = 0; i < annotsArray.size(); i++) {
+        const dict = doc.context.lookupMaybe(annotsArray.get(i), PDFDict);
+        if (!dict) continue;
+        const subtypeObj = dict.get(PDFName.of('Subtype'));
+        const subtype = subtypeObj ? String(doc.context.lookup(subtypeObj) || subtypeObj) : '';
+        if (!subtype || NON_EDITABLE_SUBTYPES.has(subtype)) continue;
+
+        const rectArr = dict.lookupMaybe(PDFName.of('Rect'), PDFArray);
+        if (!rectArr || rectArr.size() < 4) continue;
+        const nums = [0, 1, 2, 3].map((k) => {
+            const v = doc.context.lookup(rectArr.get(k));
+            return v && typeof v.asNumber === 'function' ? v.asNumber() : Number(v);
+        });
+        if (nums.some((n) => !Number.isFinite(n))) continue;
+
+        const rx1 = Math.min(nums[0], nums[2]);
+        const rx2 = Math.max(nums[0], nums[2]);
+        const ry1 = Math.min(nums[1], nums[3]);
+        const ry2 = Math.max(nums[1], nums[3]);
+
+        const nx1 = clamp01((rx1 - box.x) / bw);
+        const nx2 = clamp01((rx2 - box.x) / bw);
+        const ny1 = clamp01(1 - (ry2 - box.y) / bh);
+        const ny2 = clamp01(1 - (ry1 - box.y) / bh);
+        if (nx2 - nx1 < 0.002 || ny2 - ny1 < 0.002) continue;
+
+        items.push({
+            stdPage: cleanStd,
+            annotIndex: i,
+            subtype,
+            nm: decodePdfTextField(dict.get(PDFName.of('NM')), doc.context),
+            nx1: Number(nx1.toFixed(5)),
+            ny1: Number(ny1.toFixed(5)),
+            nx2: Number(nx2.toFixed(5)),
+            ny2: Number(ny2.toFixed(5)),
+        });
+    }
+
+    return { ok: true, stdPage: cleanStd, pdfPage, annotations: items };
+}
+
+async function deleteAnnotationsFromPdfBytes(pdfBytes, deletions = [], { pageOffset = 0 } = {}) {
+    if (!Array.isArray(deletions) || deletions.length === 0) {
+        return { ok: true, deleted: 0, updatedBytes: null };
+    }
+
+    const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+    const totalPages = doc.getPageCount();
+    if (totalPages < 1) {
+        return { ok: false, reason: 'EMPTY_PDF', deleted: 0 };
+    }
+
+    const byPage = new Map();
+    for (const del of deletions) {
+        if (!del || typeof del !== 'object') continue;
+        const cleanStd = Math.max(1, Math.min(604, Math.trunc(Number(del.stdPage) || 1)));
+        const pdfPage = mapStdPageToPdfPage(cleanStd, totalPages, pageOffset);
+        const pageIndex = Math.max(0, Math.min(totalPages - 1, pdfPage - 1));
+        if (!byPage.has(pageIndex)) byPage.set(pageIndex, []);
+        byPage.get(pageIndex).push(del);
+    }
+
+    let deleted = 0;
+    for (const [pageIndex, pageDels] of byPage.entries()) {
+        const page = doc.getPage(pageIndex);
+        const annotsArray = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+        if (!annotsArray) continue;
+
+        const indicesToRemove = new Set();
+        for (const del of pageDels) {
+            const wantNm = String(del.nm || '').trim();
+            const wantSubtype = String(del.subtype || '').trim();
+            const wantIdx = Number.isInteger(Number(del.annotIndex)) ? Math.trunc(Number(del.annotIndex)) : -1;
+
+            let matchedIdx = -1;
+            if (wantNm) {
+                for (let i = 0; i < annotsArray.size(); i++) {
+                    if (indicesToRemove.has(i)) continue;
+                    const dict = doc.context.lookupMaybe(annotsArray.get(i), PDFDict);
+                    if (!dict) continue;
+                    if (decodePdfTextField(dict.get(PDFName.of('NM')), doc.context) === wantNm) {
+                        matchedIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (matchedIdx < 0 && wantIdx >= 0 && wantIdx < annotsArray.size() && !indicesToRemove.has(wantIdx)) {
+                const dict = doc.context.lookupMaybe(annotsArray.get(wantIdx), PDFDict);
+                if (dict) {
+                    const stObj = dict.get(PDFName.of('Subtype'));
+                    const stStr = stObj ? String(doc.context.lookup(stObj) || stObj) : '';
+                    if (!wantSubtype || stStr === wantSubtype) {
+                        matchedIdx = wantIdx;
+                    }
+                }
+            }
+            if (matchedIdx >= 0) {
+                indicesToRemove.add(matchedIdx);
+            }
+        }
+
+        const sortedDesc = [...indicesToRemove].sort((a, b) => b - a);
+        for (const idx of sortedDesc) {
+            annotsArray.remove(idx);
+            deleted++;
+        }
+    }
+
+    if (deleted === 0) {
+        return { ok: true, deleted: 0, updatedBytes: null };
+    }
+
+    const updatedBytes = await doc.save();
+    return { ok: true, deleted, updatedBytes, totalPdfPages: totalPages };
+}
+
 module.exports = {
     TOOL_SPECS,
     addCustomAnnotationsToPdfBytes,
+    listPageAnnotationsFromPdfBytes,
+    deleteAnnotationsFromPdfBytes,
 };

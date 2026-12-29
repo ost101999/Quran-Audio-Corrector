@@ -103,6 +103,25 @@ declare global {
         size?: number;
         sourcePdfPath?: string;
       }>;
+      listTrackerPageAnnotations?: (payload: {
+        sourcePdfPath?: string;
+        page: number;
+      }) => Promise<{
+        ok: boolean;
+        reason?: string;
+        stdPage?: number;
+        pdfPage?: number;
+        annotations: Array<{
+          stdPage: number;
+          annotIndex: number;
+          subtype: string;
+          nm: string;
+          nx1: number;
+          ny1: number;
+          nx2: number;
+          ny2: number;
+        }>;
+      }>;
       saveTrackerAllChanges?: (payload: {
         sourcePdfPath?: string;
         annotations?: Array<{
@@ -113,6 +132,12 @@ declare global {
           nx2: number;
           ny2: number;
         }>;
+        annotationDeletions?: Array<{
+          stdPage: number;
+          annotIndex: number;
+          nm?: string;
+          subtype?: string;
+        }>;
         bookmarkUpdates?: Array<{
           outlineIndex: number;
           expectedTitle?: string;
@@ -122,6 +147,7 @@ declare global {
       }) => Promise<{
         ok: boolean;
         bookmarksUpdated?: number;
+        annotationsDeleted?: number;
         annotationsWritten?: number;
         updatedBookmarks?: Array<{
           outlineIndex: number;

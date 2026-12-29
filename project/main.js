@@ -1703,6 +1703,26 @@ ipcMain.handle('tracker:save-annotations', async (_event, payload = {}) => {
     }
 });
 
+ipcMain.handle('tracker:list-page-annotations', async (_event, payload = {}) => {
+    const explicitPath = String(payload?.sourcePdfPath || '').trim();
+    const pdfPath = (explicitPath && fs.existsSync(explicitPath))
+        ? explicitPath
+        : await resolveCurrentStudentPdfPath();
+    if (!pdfPath || !fs.existsSync(pdfPath)) {
+        return { ok: false, reason: 'NO_PDF', annotations: [] };
+    }
+    const stdPage = Math.max(1, Math.min(604, Math.trunc(Number(payload?.page) || 1)));
+    const { listPageAnnotationsFromPdfBytes } = loadLiveCore('./core/pdf-custom-annotator');
+    try {
+        const readablePath = resolveLatestPdfCopyForReading(pdfPath);
+        const targetPath = (readablePath && fs.existsSync(readablePath)) ? readablePath : pdfPath;
+        const bytes = fs.readFileSync(targetPath);
+        return await listPageAnnotationsFromPdfBytes(bytes, stdPage);
+    } catch (err) {
+        return { ok: false, reason: err?.message || 'LIST_ANNOTS_FAILED', annotations: [] };
+    }
+});
+
 ipcMain.handle('tracker:save-all-changes', async (_event, payload = {}) => {
     const explicitPath = String(payload?.sourcePdfPath || '').trim();
     const pdfPath = (explicitPath && fs.existsSync(explicitPath))
@@ -1713,18 +1733,20 @@ ipcMain.handle('tracker:save-all-changes', async (_event, payload = {}) => {
     }
 
     const annotations = Array.isArray(payload?.annotations) ? payload.annotations : [];
+    const annotationDeletions = Array.isArray(payload?.annotationDeletions) ? payload.annotationDeletions : [];
     const bookmarkUpdates = Array.isArray(payload?.bookmarkUpdates) ? payload.bookmarkUpdates : [];
-    if (annotations.length === 0 && bookmarkUpdates.length === 0) {
-        return { ok: true, bookmarksUpdated: 0, annotationsWritten: 0 };
+    if (annotations.length === 0 && annotationDeletions.length === 0 && bookmarkUpdates.length === 0) {
+        return { ok: true, bookmarksUpdated: 0, annotationsDeleted: 0, annotationsWritten: 0 };
     }
 
     const { updateBookmarkTargetInPdfBytes, isFileLockError } = loadLiveCore('./core/pdf-bookmark-editor');
-    const { addCustomAnnotationsToPdfBytes } = loadLiveCore('./core/pdf-custom-annotator');
+    const { addCustomAnnotationsToPdfBytes, deleteAnnotationsFromPdfBytes } = loadLiveCore('./core/pdf-custom-annotator');
 
     try {
         const result = await executePdfUpdateWithXodoSync(pdfPath, async (initialBytes) => {
             let currentBytes = initialBytes;
             let bookmarksUpdated = 0;
+            let annotationsDeleted = 0;
             let annotationsWritten = 0;
             const updatedBookmarks = [];
 
@@ -1749,6 +1771,15 @@ ipcMain.handle('tracker:save-all-changes', async (_event, payload = {}) => {
                 }
             }
 
+            // Delete existing annotations BEFORE adding new ones so existing indices never shift.
+            if (annotationDeletions.length > 0) {
+                const delRes = await deleteAnnotationsFromPdfBytes(currentBytes, annotationDeletions);
+                if (delRes?.ok && delRes.updatedBytes) {
+                    currentBytes = delRes.updatedBytes;
+                    annotationsDeleted = delRes.deleted || 0;
+                }
+            }
+
             if (annotations.length > 0) {
                 const anRes = await addCustomAnnotationsToPdfBytes(currentBytes, annotations);
                 if (anRes?.ok && anRes.updatedBytes) {
@@ -1757,13 +1788,14 @@ ipcMain.handle('tracker:save-all-changes', async (_event, payload = {}) => {
                 }
             }
 
-            if (bookmarksUpdated === 0 && annotationsWritten === 0) {
-                return { ok: true, bookmarksUpdated: 0, annotationsWritten: 0, updatedBookmarks, updatedBytes: null };
+            if (bookmarksUpdated === 0 && annotationsDeleted === 0 && annotationsWritten === 0) {
+                return { ok: true, bookmarksUpdated: 0, annotationsDeleted: 0, annotationsWritten: 0, updatedBookmarks, updatedBytes: null };
             }
 
             return {
                 ok: true,
                 bookmarksUpdated,
+                annotationsDeleted,
                 annotationsWritten,
                 updatedBookmarks,
                 updatedBytes: currentBytes,
