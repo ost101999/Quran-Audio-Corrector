@@ -458,6 +458,19 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
         }
     };
 
+    const invalidatePdf = (sourcePdfPath) => {
+        if (!sourcePdfPath) return;
+        const targets = new Set([sourcePdfPath]);
+        try {
+            const readablePath = resolveLatestPdfCopyForReading(sourcePdfPath);
+            if (readablePath) targets.add(readablePath);
+        } catch { /* ignore */ }
+        for (const t of targets) {
+            evictFileCache(t);
+            fileSignatures.delete(t);
+        }
+    };
+
     const dispose = () => {
         disposed = true;
         while (queue.length > 0) {
@@ -475,6 +488,7 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
         prefetchStdPages,
         getPdfBookmarks,
         getPdfFreshness,
+        invalidatePdf,
         dispose,
     };
 }

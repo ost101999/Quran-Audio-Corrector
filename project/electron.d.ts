@@ -60,6 +60,25 @@ declare global {
         sourcePdfPath?: string;
         requestedPdfPath?: string;
       }>;
+      updateTrackerBookmark?: (payload: {
+        sourcePdfPath?: string;
+        outlineIndex: number;
+        expectedTitle?: string;
+        targetStdPage: number;
+      }) => Promise<{
+        ok: boolean;
+        reason?: string;
+        error?: string;
+        xodoClosed?: boolean;
+        outlineIndex?: number;
+        title?: string;
+        stdPage?: number;
+        pdfPage?: number;
+        totalPdfPages?: number;
+        mtimeMs?: number;
+        size?: number;
+        sourcePdfPath?: string;
+      }>;
       trackerSetSurah?: (surah: number) => Promise<any>;
       trackerSetPage?: (page: number) => Promise<any>;
       trackerJumpToWord?: (flatIdx: number) => Promise<any>;

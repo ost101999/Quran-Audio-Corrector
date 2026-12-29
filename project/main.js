@@ -782,6 +782,11 @@ function ensureTrackerWindow() {
     }
     trackerWindow.on('show', () => updateTrayMenu());
     trackerWindow.on('hide', () => updateTrayMenu());
+    trackerWindow.on('app-command', (ev, cmd) => {
+        if (cmd === 'browser-backward' || cmd === 'browser-forward') {
+            ev.preventDefault();
+        }
+    });
     applyTrackerClickThrough(trackerClickThrough, false);
     return trackerWindow;
 }
@@ -1439,6 +1444,182 @@ ipcMain.handle('tracker:get-bookmarks', async (_event, payload = {}) => {
         ...res,
         requestedPdfPath: pdfPath,
     };
+});
+
+async function isXodoProcessRunning() {
+    if (process.platform !== 'win32') return false;
+    try {
+        const res = await runExec('tasklist', ['/FI', 'IMAGENAME eq Xodo.exe', '/NH'], { timeout: 2000 });
+        return /Xodo\.exe/i.test(String(res?.stdout || res || ''));
+    } catch {
+        return false;
+    }
+}
+
+function findMatchingXodoOpenDoc(pdfPath) {
+    if (!pdfPath) return null;
+    try {
+        const normTarget = normalizeText(pdfPath);
+        return readXodoOpenDocuments().find(d => d.originalPath && normalizeText(d.originalPath) === normTarget) || null;
+    } catch {
+        return null;
+    }
+}
+
+async function closeXodoForPdfWrite(pdfPath) {
+    if (process.platform !== 'win32') return { closed: false, newerCopyPath: '' };
+    let newerCopyPath = '';
+    try {
+        await triggerAutoSavePdfViewer(pdfPath);
+    } catch { /* ignore */ }
+
+    try {
+        const srcStat = fs.existsSync(pdfPath) ? fs.statSync(pdfPath) : null;
+        const openDoc = findMatchingXodoOpenDoc(pdfPath);
+        if (openDoc && openDoc.openCopyPath && fs.existsSync(openDoc.openCopyPath)) {
+            const copyStat = fs.statSync(openDoc.openCopyPath);
+            if (!srcStat || copyStat.mtimeMs > srcStat.mtimeMs + 500) {
+                newerCopyPath = openDoc.openCopyPath;
+            }
+        }
+    } catch { /* ignore */ }
+
+    const psClose = [
+        '$procs = Get-Process -Name "Xodo" -ErrorAction SilentlyContinue',
+        'if ($procs) {',
+        '  foreach ($p in $procs) { try { if ($p.MainWindowHandle -ne 0) { $null = $p.CloseMainWindow() } } catch {} }',
+        '  $deadline = (Get-Date).AddMilliseconds(1800)',
+        '  while ((Get-Date) -lt $deadline) {',
+        '    if (-not (Get-Process -Name "Xodo" -ErrorAction SilentlyContinue)) { Write-Output "CLOSED"; exit 0 }',
+        '    Start-Sleep -Milliseconds 120',
+        '  }',
+        '  Get-Process -Name "Xodo" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+        '  Start-Sleep -Milliseconds 350',
+        '  Write-Output "KILLED"',
+        '} else {',
+        '  Write-Output "NOT_RUNNING"',
+        '}',
+    ].join('\n');
+    const encoded = Buffer.from(psClose, 'utf16le').toString('base64');
+    const out = await runExec('powershell.exe', ['-NoProfile', '-EncodedCommand', encoded], { timeout: 6000 });
+    const outStr = String(out?.stdout || out || '').trim();
+    const closed = outStr.includes('CLOSED') || outStr.includes('KILLED');
+    if (closed) {
+        await new Promise((r) => setTimeout(r, 250));
+    }
+    return { closed, newerCopyPath };
+}
+
+async function waitForFileWritable(filePath, timeoutMs = 2000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        try {
+            const fd = fs.openSync(filePath, 'r+');
+            fs.closeSync(fd);
+            return true;
+        } catch {
+            await new Promise((r) => setTimeout(r, 150));
+        }
+    }
+    return false;
+}
+
+ipcMain.handle('tracker:update-bookmark', async (_event, payload = {}) => {
+    const explicitPath = String(payload?.sourcePdfPath || '').trim();
+    const pdfPath = (explicitPath && fs.existsSync(explicitPath))
+        ? explicitPath
+        : await resolveCurrentStudentPdfPath();
+    if (!pdfPath || !fs.existsSync(pdfPath)) {
+        return { ok: false, reason: 'NO_PDF', error: 'لم يتم العثور على ملف PDF للطالب' };
+    }
+
+    const outlineIndex = Number(payload?.outlineIndex);
+    const expectedTitle = payload?.expectedTitle;
+    const targetStdPage = Math.max(1, Math.min(604, Math.trunc(Number(payload?.targetStdPage) || 1)));
+    const {
+        updateBookmarkTargetInPdfBytes,
+        writeFileAtomicallyWithRetry,
+        isFileLockError,
+    } = loadLiveCore('./core/pdf-bookmark-editor');
+
+    let xodoClosed = false;
+    let sourceToRead = pdfPath;
+
+    try {
+        const running = await isXodoProcessRunning();
+        const openDoc = running ? findMatchingXodoOpenDoc(pdfPath) : null;
+        if (running && openDoc) {
+            const closeRes = await closeXodoForPdfWrite(pdfPath);
+            xodoClosed = Boolean(closeRes.closed);
+            if (closeRes.newerCopyPath && fs.existsSync(closeRes.newerCopyPath)) {
+                sourceToRead = closeRes.newerCopyPath;
+            }
+            await waitForFileWritable(pdfPath, 2000);
+        }
+
+        const runUpdateAndWrite = async (readPath) => {
+            const bytes = fs.readFileSync(readPath);
+            const editRes = await updateBookmarkTargetInPdfBytes(bytes, {
+                outlineIndex,
+                expectedTitle,
+                targetStdPage,
+            });
+            if (!editRes.ok) return editRes;
+            const writeRes = writeFileAtomicallyWithRetry(pdfPath, editRes.updatedBytes);
+            return {
+                ok: true,
+                outlineIndex: editRes.outlineIndex,
+                title: editRes.title,
+                pdfPage: editRes.pdfPage,
+                stdPage: editRes.stdPage,
+                totalPdfPages: editRes.totalPdfPages,
+                mtimeMs: writeRes.mtimeMs,
+                size: writeRes.size,
+                sourcePdfPath: pdfPath,
+            };
+        };
+
+        let result;
+        try {
+            result = await runUpdateAndWrite(sourceToRead);
+        } catch (err) {
+            if (!xodoClosed && isFileLockError(err) && (await isXodoProcessRunning())) {
+                const closeRes = await closeXodoForPdfWrite(pdfPath);
+                xodoClosed = Boolean(closeRes.closed);
+                const retryRead = (closeRes.newerCopyPath && fs.existsSync(closeRes.newerCopyPath))
+                    ? closeRes.newerCopyPath
+                    : pdfPath;
+                await waitForFileWritable(pdfPath, 2000);
+                result = await runUpdateAndWrite(retryRead);
+            } else {
+                throw err;
+            }
+        }
+
+        if (!result.ok) {
+            return {
+                ok: false,
+                reason: result.reason,
+                error: result.reason === 'BOOKMARK_NOT_FOUND'
+                    ? 'تعذر العثور على العلامة داخل ملف PDF'
+                    : 'تعذر تحديث العلامة المرجعية',
+            };
+        }
+
+        try {
+            ensureTrackerPdfRenderer().invalidatePdf(pdfPath);
+        } catch { /* ignore */ }
+
+        return { ...result, xodoClosed };
+    } catch (err) {
+        return {
+            ok: false,
+            reason: err?.code || 'UPDATE_FAILED',
+            error: isFileLockError(err)
+                ? 'الملف مقفول من برنامج آخر، أغلقه ثم حاول مرة أخرى'
+                : (err?.message || 'تعذر حفظ تعديل العلامة المرجعية'),
+        };
+    }
 });
 
 ipcMain.handle('tracker:set-surah', async (_event, surah) => {
