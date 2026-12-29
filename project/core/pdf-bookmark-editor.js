@@ -17,10 +17,10 @@ function decodeOutlineTitle(nodeDict, context) {
     return '';
 }
 
-function collectOutlineNodes(doc) {
+function collectOutlineNodesFromRoot(doc, rootKeyName = 'Outlines') {
     const context = doc.context;
-    const outlines = doc.catalog.lookupMaybe(PDFName.of('Outlines'), PDFDict);
-    if (!outlines) return [];
+    const rootDict = doc.catalog.lookupMaybe(PDFName.of(rootKeyName), PDFDict);
+    if (!rootDict) return [];
 
     const nodes = [];
     const visited = new Set();
@@ -52,12 +52,59 @@ function collectOutlineNodes(doc) {
         }
     };
 
-    const rootFirst = outlines.get(PDFName.of('First'));
+    const rootFirst = rootDict.get(PDFName.of('First'));
     if (rootFirst) {
         walkList(rootFirst, 0);
     }
 
     return nodes;
+}
+
+function collectOutlineNodes(doc) {
+    return collectOutlineNodesFromRoot(doc, 'Outlines');
+}
+
+function getNodePageRefString(doc, nodeDict) {
+    if (!nodeDict) return '';
+    const ctx = doc.context;
+    const actionDict = nodeDict.lookupMaybe(PDFName.of('A'), PDFDict);
+    const destObj = actionDict ? actionDict.get(PDFName.of('D')) : nodeDict.get(PDFName.of('Dest'));
+    if (!destObj) return '';
+    const destArr = ctx.lookup(destObj);
+    const first = destArr && typeof destArr.get === 'function' ? destArr.get(0) : null;
+    return first && typeof first.toString === 'function' ? first.toString() : '';
+}
+
+function resolveMatchingUserBookmarkNodes(doc, userNodes, { oldTitle, oldPageRefStr, totalUserNodes }) {
+    if (!Array.isArray(userNodes) || userNodes.length === 0) return [];
+    const normOld = normalizeTitleForMatch(oldTitle);
+
+    // 1. Exact title + same destination page ref
+    if (normOld && oldPageRefStr) {
+        const both = userNodes.filter(
+            (n) => normalizeTitleForMatch(n.title) === normOld && getNodePageRefString(doc, n.dict) === oldPageRefStr
+        );
+        if (both.length > 0) return both;
+    }
+
+    // 2. Exact title match (when unique or only match)
+    if (normOld) {
+        const byTitle = userNodes.filter((n) => normalizeTitleForMatch(n.title) === normOld);
+        if (byTitle.length === 1) return byTitle;
+    }
+
+    // 3. Same destination page ref (e.g. if title differed)
+    if (oldPageRefStr) {
+        const byPage = userNodes.filter((n) => getNodePageRefString(doc, n.dict) === oldPageRefStr);
+        if (byPage.length === 1) return byPage;
+    }
+
+    // 4. Recovery case: outline was already updated earlier while Xodo's single default page label stayed stale
+    if (totalUserNodes === 1 && renameDefaultPageTitle(oldTitle, 1, 1).changed && renameDefaultPageTitle(userNodes[0].title, 1, 1).changed) {
+        return [userNodes[0]];
+    }
+
+    return [];
 }
 
 function normalizeTitleForMatch(value) {
@@ -92,10 +139,12 @@ function resolveTargetNode(nodes, { outlineIndex, expectedTitle }) {
     return null;
 }
 
-function applyNodeDestination(doc, nodeDict, targetPageIndex) {
+function applyNodeDestination(doc, nodeDict, targetPageIndex, { preferFit = false } = {}) {
     const context = doc.context;
     const targetPageRef = doc.getPage(targetPageIndex).ref;
-    const destArray = context.obj([targetPageRef, PDFName.of('XYZ'), PDFNull, PDFNull, PDFNull]);
+    const destArray = preferFit
+        ? context.obj([targetPageRef, PDFName.of('Fit')])
+        : context.obj([targetPageRef, PDFName.of('XYZ'), PDFNull, PDFNull, PDFNull]);
 
     const actionDict = nodeDict.lookupMaybe(PDFName.of('A'), PDFDict);
     if (actionDict) {
@@ -195,30 +244,62 @@ async function updateBookmarkTargetInPdfBytes(pdfBytes, {
         return { ok: false, reason: 'BOOKMARK_NOT_FOUND' };
     }
 
+    const oldTitle = matched.title;
+    const oldPageRefStr = getNodePageRefString(doc, matched.dict);
+
     let stdPage = null;
     let targetPdfPage = null;
+    let targetPageIndex = null;
     if (hasTargetPage) {
         stdPage = Math.max(1, Math.min(604, Math.trunc(Number(targetStdPage) || 1)));
         targetPdfPage = mapStdPageToPdfPage(stdPage, totalPages, pageOffset);
-        const targetPageIndex = Math.max(0, Math.min(totalPages - 1, targetPdfPage - 1));
+        targetPageIndex = Math.max(0, Math.min(totalPages - 1, targetPdfPage - 1));
         applyNodeDestination(doc, matched.dict, targetPageIndex);
     }
 
-    let finalTitle = matched.title;
+    let finalTitle = oldTitle;
     let titleChanged = false;
     if (hasExplicitTitle) {
         const trimmedTitle = newTitle.trim();
-        if (trimmedTitle !== matched.title) {
+        if (trimmedTitle !== oldTitle) {
             applyNodeTitle(matched.dict, trimmedTitle);
             finalTitle = trimmedTitle;
             titleChanged = true;
         }
     } else if (hasTargetPage && targetPdfPage !== null) {
-        const auto = renameDefaultPageTitle(matched.title, targetPdfPage, stdPage);
-        if (auto.changed && auto.title !== matched.title) {
+        const auto = renameDefaultPageTitle(oldTitle, targetPdfPage, stdPage);
+        if (auto.changed && auto.title !== oldTitle) {
             applyNodeTitle(matched.dict, auto.title);
             finalTitle = auto.title;
             titleChanged = true;
+        }
+    }
+
+    // Also update Xodo's proprietary /pdftronUserBookmarks catalog tree (the Ribbon/Bookmark tab)
+    // so BOTH Xodo's Outline tab and User Bookmarks tab stay 100% in sync.
+    let xodoUserBookmarksUpdated = 0;
+    const userNodes = collectOutlineNodesFromRoot(doc, 'pdftronUserBookmarks');
+    if (userNodes.length > 0) {
+        const matchedUsers = resolveMatchingUserBookmarkNodes(doc, userNodes, {
+            oldTitle,
+            oldPageRefStr,
+            totalUserNodes: userNodes.length,
+        });
+        for (const uNode of matchedUsers) {
+            if (targetPageIndex !== null) {
+                applyNodeDestination(doc, uNode.dict, targetPageIndex, { preferFit: true });
+            }
+            if (hasExplicitTitle) {
+                applyNodeTitle(uNode.dict, finalTitle);
+            } else if (hasTargetPage && targetPdfPage !== null) {
+                const autoU = renameDefaultPageTitle(uNode.title, targetPdfPage, stdPage);
+                if (autoU.changed) {
+                    applyNodeTitle(uNode.dict, autoU.title);
+                } else if (titleChanged) {
+                    applyNodeTitle(uNode.dict, finalTitle);
+                }
+            }
+            xodoUserBookmarksUpdated++;
         }
     }
 
@@ -229,6 +310,7 @@ async function updateBookmarkTargetInPdfBytes(pdfBytes, {
         outlineIndex: matched.index,
         title: finalTitle,
         titleChanged,
+        xodoUserBookmarksUpdated,
         pdfPage: targetPdfPage,
         stdPage,
         totalPdfPages: totalPages,
@@ -321,6 +403,7 @@ function writeFileAtomicallyWithRetry(filePath, bytes, { retries = 4, delayMs = 
 
 module.exports = {
     collectOutlineNodes,
+    collectOutlineNodesFromRoot,
     renameDefaultPageTitle,
     updateBookmarkTargetInPdfBytes,
     writeFileAtomicallyWithRetry,

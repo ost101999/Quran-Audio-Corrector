@@ -60,6 +60,11 @@ contextBridge.exposeInMainWorld('correctorAPI', {
         ipcRenderer.on('tracker:summoned', handler);
         return () => ipcRenderer.removeListener('tracker:summoned', handler);
     },
+    onTrackerNavPage: (cb) => {
+        const handler = (_event, delta) => cb(Number(delta) || 0);
+        ipcRenderer.on('tracker:nav-page', handler);
+        return () => ipcRenderer.removeListener('tracker:nav-page', handler);
+    },
     trackerSetSize: (bounds) => ipcRenderer.invoke('tracker:set-size', bounds),
     trackerResizeStart: (payload) => ipcRenderer.invoke('tracker:resize-start', payload),
     trackerResizeMove: () => ipcRenderer.send('tracker:resize-move'),

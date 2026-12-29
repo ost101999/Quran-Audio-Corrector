@@ -6,6 +6,7 @@ const path = require('node:path');
 const { PDFDocument, PDFDict, PDFName, PDFArray, PDFNumber, PDFString } = require('pdf-lib');
 const {
     collectOutlineNodes,
+    collectOutlineNodesFromRoot,
     renameDefaultPageTitle,
     updateBookmarkTargetInPdfBytes,
     writeFileAtomicallyWithRetry,
@@ -161,6 +162,64 @@ test('auto-renames default page labels and preserves custom bookmark titles', as
     const nodes = collectOutlineNodes(reloaded);
     assert.equal(nodes[0].title, 'مراجعة سورة البقرة');
     assert.equal(getNodePageIndex(reloaded, nodes[0]), 4);
+});
+
+test('updates both Outlines and Xodo pdftronUserBookmarks trees together', async () => {
+    const doc = await PDFDocument.create();
+    for (let i = 0; i < 620; i++) doc.addPage([400, 600]);
+    const ctx = doc.context;
+
+    // Outlines entry
+    const oItem = ctx.obj({
+        Title: PDFString.of('Page 600'),
+        A: ctx.obj({
+            S: PDFName.of('GoTo'),
+            D: ctx.obj([doc.getPage(599).ref, PDFName.of('XYZ'), 0, 0, 0]),
+        }),
+    });
+    const oItemRef = ctx.register(oItem);
+    const outlinesRef = ctx.register(ctx.obj({
+        Type: PDFName.of('Outlines'),
+        First: oItemRef,
+        Last: oItemRef,
+        Count: PDFNumber.of(1),
+    }));
+    oItem.set(PDFName.of('Parent'), outlinesRef);
+    doc.catalog.set(PDFName.of('Outlines'), outlinesRef);
+
+    // Xodo /pdftronUserBookmarks entry (matching real Xodo format)
+    const uDestRef = ctx.register(ctx.obj([doc.getPage(599).ref, PDFName.of('Fit')]));
+    const uActionRef = ctx.register(ctx.obj({ S: PDFName.of('GoTo'), D: uDestRef }));
+    const uItem = ctx.obj({
+        Title: PDFString.of('Page 600'),
+        A: uActionRef,
+    });
+    const uItemRef = ctx.register(uItem);
+    const ubRef = ctx.register(ctx.obj({
+        Title: PDFString.of('pdftronUserBookmarks'),
+        First: uItemRef,
+        Last: uItemRef,
+        Count: PDFNumber.of(1),
+    }));
+    uItem.set(PDFName.of('Parent'), ubRef);
+    doc.catalog.set(PDFName.of('pdftronUserBookmarks'), ubRef);
+
+    const moved = await updateBookmarkTargetInPdfBytes(await doc.save(), {
+        outlineIndex: 0,
+        expectedTitle: 'Page 600',
+        targetStdPage: 3,
+    });
+    assert.equal(moved.ok, true);
+    assert.equal(moved.title, 'Page 3');
+    assert.equal(moved.xodoUserBookmarksUpdated, 1);
+
+    const reloaded = await PDFDocument.load(moved.updatedBytes);
+    const outlineNodes = collectOutlineNodes(reloaded);
+    const userNodes = collectOutlineNodesFromRoot(reloaded, 'pdftronUserBookmarks');
+    assert.equal(outlineNodes[0].title, 'Page 3');
+    assert.equal(getNodePageIndex(reloaded, outlineNodes[0]), 2);
+    assert.equal(userNodes[0].title, 'Page 3');
+    assert.equal(getNodePageIndex(reloaded, userNodes[0]), 2);
 });
 
 test('writeFileAtomicallyWithRetry writes verified bytes cleanly', () => {
