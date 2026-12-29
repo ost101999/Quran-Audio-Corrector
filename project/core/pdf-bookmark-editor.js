@@ -124,13 +124,61 @@ function applyNodeDestination(doc, nodeDict, targetPageIndex) {
     nodeDict.set(PDFName.of('A'), newAction);
 }
 
+function toArabicIndicDigits(value) {
+    return String(value).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]);
+}
+
+function renameDefaultPageTitle(oldTitle, newPdfPage, newStdPage = newPdfPage) {
+    const raw = String(oldTitle ?? '')
+        .replace(/[\u200e\u200f\u061c\u200b\u200c\u200d\ufeff]/g, '')
+        .replace(/\u00a0/g, ' ');
+    const pageNum = Math.max(1, Math.trunc(Number(newPdfPage) || Number(newStdPage) || 1));
+
+    const asciiPatterns = [
+        /^(\s*page\s*)(\d+)(\s*)$/i,
+        /^(\s*p\.?\s*)(\d+)(\s*)$/i,
+    ];
+    for (const re of asciiPatterns) {
+        const m = re.exec(raw);
+        if (m) {
+            return { changed: true, title: `${m[1]}${pageNum}${m[3]}` };
+        }
+    }
+
+    const arPatterns = [
+        /^(\s*صفحة\s*)([\d٠-٩]+)(\s*)$/,
+        /^(\s*ص\.?\s*)([\d٠-٩]+)(\s*)$/,
+    ];
+    for (const re of arPatterns) {
+        const m = re.exec(raw);
+        if (m) {
+            const usesArabicIndic = /[٠-٩]/.test(m[2]);
+            const formatted = usesArabicIndic ? toArabicIndicDigits(pageNum) : String(pageNum);
+            return { changed: true, title: `${m[1]}${formatted}${m[3]}` };
+        }
+    }
+
+    return { changed: false, title: String(oldTitle ?? '') };
+}
+
+function applyNodeTitle(nodeDict, newTitle) {
+    const str = String(newTitle ?? '');
+    const isAscii = /^[\x00-\x7F]*$/.test(str);
+    nodeDict.set(
+        PDFName.of('Title'),
+        isAscii ? PDFString.of(str) : PDFHexString.fromText(str)
+    );
+}
+
 async function updateBookmarkTargetInPdfBytes(pdfBytes, {
     outlineIndex,
     expectedTitle,
     targetStdPage,
+    newTitle,
     pageOffset = 0,
 } = {}) {
-    const stdPage = Math.max(1, Math.min(604, Math.trunc(Number(targetStdPage) || 1)));
+    const hasTargetPage = targetStdPage !== undefined && targetStdPage !== null && Number.isFinite(Number(targetStdPage));
+    const hasExplicitTitle = typeof newTitle === 'string';
     const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
     const totalPages = doc.getPageCount();
     if (totalPages < 1) {
@@ -147,16 +195,40 @@ async function updateBookmarkTargetInPdfBytes(pdfBytes, {
         return { ok: false, reason: 'BOOKMARK_NOT_FOUND' };
     }
 
-    const targetPdfPage = mapStdPageToPdfPage(stdPage, totalPages, pageOffset);
-    const targetPageIndex = Math.max(0, Math.min(totalPages - 1, targetPdfPage - 1));
-    applyNodeDestination(doc, matched.dict, targetPageIndex);
+    let stdPage = null;
+    let targetPdfPage = null;
+    if (hasTargetPage) {
+        stdPage = Math.max(1, Math.min(604, Math.trunc(Number(targetStdPage) || 1)));
+        targetPdfPage = mapStdPageToPdfPage(stdPage, totalPages, pageOffset);
+        const targetPageIndex = Math.max(0, Math.min(totalPages - 1, targetPdfPage - 1));
+        applyNodeDestination(doc, matched.dict, targetPageIndex);
+    }
+
+    let finalTitle = matched.title;
+    let titleChanged = false;
+    if (hasExplicitTitle) {
+        const trimmedTitle = newTitle.trim();
+        if (trimmedTitle !== matched.title) {
+            applyNodeTitle(matched.dict, trimmedTitle);
+            finalTitle = trimmedTitle;
+            titleChanged = true;
+        }
+    } else if (hasTargetPage && targetPdfPage !== null) {
+        const auto = renameDefaultPageTitle(matched.title, targetPdfPage, stdPage);
+        if (auto.changed && auto.title !== matched.title) {
+            applyNodeTitle(matched.dict, auto.title);
+            finalTitle = auto.title;
+            titleChanged = true;
+        }
+    }
 
     const updatedBytes = await doc.save();
     return {
         ok: true,
         updatedBytes,
         outlineIndex: matched.index,
-        title: matched.title,
+        title: finalTitle,
+        titleChanged,
         pdfPage: targetPdfPage,
         stdPage,
         totalPdfPages: totalPages,
@@ -249,6 +321,7 @@ function writeFileAtomicallyWithRetry(filePath, bytes, { retries = 4, delayMs = 
 
 module.exports = {
     collectOutlineNodes,
+    renameDefaultPageTitle,
     updateBookmarkTargetInPdfBytes,
     writeFileAtomicallyWithRetry,
     isFileLockError,

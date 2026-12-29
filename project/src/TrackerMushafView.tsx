@@ -12,6 +12,7 @@ import {
   Loader2,
   MapPin,
   MousePointerClick,
+  Pencil,
   Search,
   X,
 } from 'lucide-react';
@@ -249,6 +250,8 @@ export default function TrackerMushafView() {
   const [bookmarksLoading, setBookmarksLoading] = useState<boolean>(false);
   const [bookmarks, setBookmarks] = useState<PdfBookmarkItem[]>([]);
   const [updatingBookmarkIdx, setUpdatingBookmarkIdx] = useState<number | null>(null);
+  const [editingBookmarkIdx, setEditingBookmarkIdx] = useState<number | null>(null);
+  const [editingBookmarkTitle, setEditingBookmarkTitle] = useState<string>('');
   const [showSearchBar, setShowSearchBar] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
@@ -285,6 +288,7 @@ export default function TrackerMushafView() {
   const clickThroughDelayTimerRef = useRef<number | null>(null);
   const numpadTriggeredRef = useRef<boolean>(false);
   const xodoTargetPageRef = useRef<number>(1);
+  const lastMouseNavAtRef = useRef<number>(0);
 
   const isClickThrough = !interactiveOverride && (pageOpacity < 0.99 || explicitClickThrough);
 
@@ -537,17 +541,24 @@ export default function TrackerMushafView() {
       showToast(nextOpacity < 0.99 ? `${pct}% • وضع الرؤية فقط` : '100% • تحكم كامل', 1100);
     };
 
+    const stepPageByMouse = (delta: 1 | -1) => {
+      const now = Date.now();
+      if (now - lastMouseNavAtRef.current < 140) return;
+      lastMouseNavAtRef.current = now;
+      const cur = displayedPageRef.current;
+      const next = cur + delta;
+      if (next >= 1 && next <= 604) peekPage(next);
+    };
+
     const onMouseDown = (e: MouseEvent) => {
       if (e.button === 4) {
         e.preventDefault();
         e.stopPropagation();
-        const cur = displayedPageRef.current;
-        if (cur < 604) peekPage(cur + 1);
+        stepPageByMouse(1);
       } else if (e.button === 3) {
         e.preventDefault();
         e.stopPropagation();
-        const cur = displayedPageRef.current;
-        if (cur > 1) peekPage(cur - 1);
+        stepPageByMouse(-1);
       }
     };
 
@@ -558,6 +569,11 @@ export default function TrackerMushafView() {
       }
     };
 
+    const unsubNavPage = window.correctorAPI?.onTrackerNavPage?.((delta) => {
+      if (delta > 0) stepPageByMouse(1);
+      else if (delta < 0) stepPageByMouse(-1);
+    });
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('mousedown', onMouseDown, true);
     window.addEventListener('mouseup', onSideButtonSuppress, true);
@@ -567,6 +583,7 @@ export default function TrackerMushafView() {
       window.removeEventListener('mousedown', onMouseDown, true);
       window.removeEventListener('mouseup', onSideButtonSuppress, true);
       window.removeEventListener('auxclick', onSideButtonSuppress, true);
+      unsubNavPage?.();
     };
   }, [showToast, showSearchBar, closeSearchBar, peekPage]);
 
@@ -1637,6 +1654,7 @@ export default function TrackerMushafView() {
                       const displayLabel = isBlankBookmark ? '' : (cleanTitle || rawTitle);
                       const isCurrent = !isBlankBookmark && bm.stdPage != null && bm.stdPage === displayedPage;
                       const isUpdating = updatingBookmarkIdx === idx;
+                      const isEditingTitle = editingBookmarkIdx === idx;
                       const isAlreadyHere = bm.stdPage != null && bm.stdPage === displayedPage;
                       const handleUpdateBookmark = async (e: React.MouseEvent<HTMLButtonElement>) => {
                         e.stopPropagation();
@@ -1654,15 +1672,15 @@ export default function TrackerMushafView() {
                           if (res?.ok) {
                             const updatedStd = res.stdPage ?? displayedPage;
                             const updatedPdf = res.pdfPage ?? bm.pdfPage;
+                            const updatedTitle = typeof res.title === 'string' ? res.title : bm.title;
                             setBookmarks((prev) => prev.map((item, i) => (
-                              i === idx ? { ...item, stdPage: updatedStd, pdfPage: updatedPdf } : item
+                              i === idx ? { ...item, title: updatedTitle, stdPage: updatedStd, pdfPage: updatedPdf } : item
                             )));
-                            showToast(
-                              res.xodoClosed
-                                ? `تم تحديث العلامة إلى ص ${toHindiDigits(updatedStd)} ✓ (أُغلق Xodo للحفظ)`
-                                : `تم تحديث العلامة إلى ص ${toHindiDigits(updatedStd)} ✓`,
-                              1900
-                            );
+                            const nameNote = res.titleChanged && updatedTitle ? ` (${updatedTitle})` : '';
+                            const xodoNote = res.xodoClosed
+                              ? ' • أُغلق Xodo للحفظ'
+                              : (res.xodoCopySynced ? ' • تم التحديث في PDF وXodo' : '');
+                            showToast(`تم نقل العلامة إلى ص ${toHindiDigits(updatedStd)}${nameNote} ✓${xodoNote}`, 2200);
                           } else {
                             showToast(res?.error || 'تعذر تحديث العلامة المرجعية', 2200);
                           }
@@ -1672,11 +1690,43 @@ export default function TrackerMushafView() {
                           setUpdatingBookmarkIdx(null);
                         }
                       };
+                      const handleCommitRename = async () => {
+                        const nextTitle = editingBookmarkTitle.trim();
+                        setEditingBookmarkIdx(null);
+                        if (nextTitle === bm.title.trim()) return;
+                        const api = window.correctorAPI;
+                        if (!api?.updateTrackerBookmark || updatingBookmarkIdx !== null) return;
+                        setUpdatingBookmarkIdx(idx);
+                        try {
+                          const res = await api.updateTrackerBookmark({
+                            sourcePdfPath: activePdfPath || undefined,
+                            outlineIndex: idx,
+                            expectedTitle: bm.title,
+                            newTitle: nextTitle,
+                          });
+                          if (res?.ok) {
+                            const savedTitle = typeof res.title === 'string' ? res.title : nextTitle;
+                            setBookmarks((prev) => prev.map((item, i) => (
+                              i === idx ? { ...item, title: savedTitle } : item
+                            )));
+                            const xodoNote = res.xodoClosed
+                              ? ' • أُغلق Xodo للحفظ'
+                              : (res.xodoCopySynced ? ' • تم التحديث في PDF وXodo' : '');
+                            showToast(`تم تغيير الاسم ✓${xodoNote}`, 1800);
+                          } else {
+                            showToast(res?.error || 'تعذر تغيير اسم العلامة', 2200);
+                          }
+                        } catch {
+                          showToast('تعذر تغيير اسم العلامة', 2200);
+                        } finally {
+                          setUpdatingBookmarkIdx(null);
+                        }
+                      };
                       return (
                         <div
                           key={`bm_${idx}_${bm.pdfPage ?? 'x'}`}
                           style={{ paddingRight: `${10 + Math.min(3, bm.depth) * 12}px` }}
-                          className={`group/bm w-full rounded-lg pl-1.5 min-h-[28px] py-1 flex items-center justify-between gap-1.5 transition-colors ${
+                          className={`group/bm w-full rounded-lg pl-1.5 min-h-[28px] py-1 flex items-center justify-between gap-1 transition-colors ${
                             isBlankBookmark
                               ? 'hover:bg-[#EFE2C1]/45'
                               : isCurrent
@@ -1686,34 +1736,71 @@ export default function TrackerMushafView() {
                                   : 'hover:bg-[#EFE2C1]/80 text-[#2F1E06]'
                           }`}
                         >
-                          <button
-                            type="button"
-                            disabled={!bm.stdPage}
-                            onClick={() => {
-                              if (!bm.stdPage) return;
-                              cancelPeek(false);
-                              setShowBookmarksSidebar(false);
-                              void window.correctorAPI?.trackerPrimeBookmark?.(bm.stdPage);
-                              const minP = Math.max(1, bm.stdPage - 1);
-                              const maxP = Math.min(604, bm.stdPage + 1);
-                              showToast(`علامة ص ${toHindiDigits(bm.stdPage)} (نطاق ${toHindiDigits(minP)}–${toHindiDigits(maxP)})`, 1200);
-                            }}
-                            className={`flex-1 min-w-0 text-right py-0.5 flex items-center justify-between gap-1.5 ${
-                              !bm.stdPage ? 'opacity-50 cursor-default' : 'cursor-pointer'
-                            }`}
-                          >
-                            <span dir="auto" className="text-xs truncate flex-1 min-w-0">
-                              {displayLabel || '\u00A0'}
-                            </span>
-                            {!isBlankBookmark && bm.stdPage != null && (
-                              <span
-                                style={{ fontFamily: DIGITS_FONT_FAMILY }}
-                                className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#B89452]/18 text-[#5C4520] tabular-nums"
-                              >
-                                {bm.stdPage}
+                          {isEditingTitle ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              dir="auto"
+                              value={editingBookmarkTitle}
+                              onChange={(e) => setEditingBookmarkTitle(e.target.value)}
+                              onKeyDown={(e) => {
+                                e.stopPropagation();
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleCommitRename();
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setEditingBookmarkIdx(null);
+                                }
+                              }}
+                              onBlur={() => { void handleCommitRename(); }}
+                              className="flex-1 min-w-0 bg-white border border-[#8A6520]/60 rounded px-1.5 py-0.5 text-xs text-[#2F1E06] focus:outline-none"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!bm.stdPage}
+                              onClick={() => {
+                                if (!bm.stdPage) return;
+                                cancelPeek(false);
+                                setShowBookmarksSidebar(false);
+                                void window.correctorAPI?.trackerPrimeBookmark?.(bm.stdPage);
+                                const minP = Math.max(1, bm.stdPage - 1);
+                                const maxP = Math.min(604, bm.stdPage + 1);
+                                showToast(`علامة ص ${toHindiDigits(bm.stdPage)} (نطاق ${toHindiDigits(minP)}–${toHindiDigits(maxP)})`, 1200);
+                              }}
+                              className={`flex-1 min-w-0 text-right py-0.5 flex items-center justify-between gap-1.5 ${
+                                !bm.stdPage ? 'opacity-50 cursor-default' : 'cursor-pointer'
+                              }`}
+                            >
+                              <span dir="auto" className="text-xs truncate flex-1 min-w-0">
+                                {displayLabel || '\u00A0'}
                               </span>
-                            )}
-                          </button>
+                              {!isBlankBookmark && bm.stdPage != null && (
+                                <span
+                                  style={{ fontFamily: DIGITS_FONT_FAMILY }}
+                                  className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#B89452]/18 text-[#5C4520] tabular-nums"
+                                >
+                                  {bm.stdPage}
+                                </span>
+                              )}
+                            </button>
+                          )}
+                          {!isEditingTitle && (
+                            <button
+                              type="button"
+                              disabled={updatingBookmarkIdx !== null}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingBookmarkIdx(idx);
+                                setEditingBookmarkTitle(bm.title);
+                              }}
+                              title="تغيير اسم العلامة"
+                              className="shrink-0 w-5 h-6 rounded-md flex items-center justify-center opacity-0 group-hover/bm:opacity-80 hover:!opacity-100 hover:bg-[#B89452]/25 text-[#6B4A14] transition-all cursor-pointer"
+                            >
+                              <Pencil size={11} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={updatingBookmarkIdx !== null || isAlreadyHere}

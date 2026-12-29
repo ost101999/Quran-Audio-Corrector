@@ -785,6 +785,9 @@ function ensureTrackerWindow() {
     trackerWindow.on('app-command', (ev, cmd) => {
         if (cmd === 'browser-backward' || cmd === 'browser-forward') {
             ev.preventDefault();
+            if (trackerWindow && !trackerWindow.isDestroyed()) {
+                trackerWindow.webContents.send('tracker:nav-page', cmd === 'browser-forward' ? 1 : -1);
+            }
         }
     });
     applyTrackerClickThrough(trackerClickThrough, false);
@@ -1535,7 +1538,11 @@ ipcMain.handle('tracker:update-bookmark', async (_event, payload = {}) => {
 
     const outlineIndex = Number(payload?.outlineIndex);
     const expectedTitle = payload?.expectedTitle;
-    const targetStdPage = Math.max(1, Math.min(604, Math.trunc(Number(payload?.targetStdPage) || 1)));
+    const hasTargetPage = payload?.targetStdPage !== undefined && payload?.targetStdPage !== null && Number.isFinite(Number(payload?.targetStdPage));
+    const targetStdPage = hasTargetPage
+        ? Math.max(1, Math.min(604, Math.trunc(Number(payload.targetStdPage) || 1)))
+        : undefined;
+    const newTitle = typeof payload?.newTitle === 'string' ? payload.newTitle : undefined;
     const {
         updateBookmarkTargetInPdfBytes,
         writeFileAtomicallyWithRetry,
@@ -1543,11 +1550,15 @@ ipcMain.handle('tracker:update-bookmark', async (_event, payload = {}) => {
     } = loadLiveCore('./core/pdf-bookmark-editor');
 
     let xodoClosed = false;
+    let xodoCopySynced = false;
     let sourceToRead = pdfPath;
+    const openDoc = findMatchingXodoOpenDoc(pdfPath);
+    const xodoCopyPath = (openDoc && openDoc.openCopyPath && fs.existsSync(openDoc.openCopyPath))
+        ? openDoc.openCopyPath
+        : '';
 
     try {
         const running = await isXodoProcessRunning();
-        const openDoc = running ? findMatchingXodoOpenDoc(pdfPath) : null;
         if (running && openDoc) {
             const closeRes = await closeXodoForPdfWrite(pdfPath);
             xodoClosed = Boolean(closeRes.closed);
@@ -1555,6 +1566,18 @@ ipcMain.handle('tracker:update-bookmark', async (_event, payload = {}) => {
                 sourceToRead = closeRes.newerCopyPath;
             }
             await waitForFileWritable(pdfPath, 2000);
+            if (xodoCopyPath) {
+                await waitForFileWritable(xodoCopyPath, 1500);
+            }
+        } else if (xodoCopyPath) {
+            // Even when Xodo is closed, prefer its cached copy if it has unsaved newer edits.
+            try {
+                const srcStat = fs.statSync(pdfPath);
+                const copyStat = fs.statSync(xodoCopyPath);
+                if (copyStat.mtimeMs > srcStat.mtimeMs + 500) {
+                    sourceToRead = xodoCopyPath;
+                }
+            } catch { /* ignore */ }
         }
 
         const runUpdateAndWrite = async (readPath) => {
@@ -1563,19 +1586,32 @@ ipcMain.handle('tracker:update-bookmark', async (_event, payload = {}) => {
                 outlineIndex,
                 expectedTitle,
                 targetStdPage,
+                newTitle,
             });
             if (!editRes.ok) return editRes;
+
             const writeRes = writeFileAtomicallyWithRetry(pdfPath, editRes.updatedBytes);
+
+            // Also update Xodo's own cached OpenDocuments copy so Xodo reflects the updated
+            // bookmark and title immediately on reopen instead of restoring the old copy.
+            let syncedCopy = false;
+            if (xodoCopyPath && normalizeText(xodoCopyPath) !== normalizeText(pdfPath) && fs.existsSync(xodoCopyPath)) {
+                writeFileAtomicallyWithRetry(xodoCopyPath, editRes.updatedBytes);
+                syncedCopy = true;
+            }
+
             return {
                 ok: true,
                 outlineIndex: editRes.outlineIndex,
                 title: editRes.title,
+                titleChanged: Boolean(editRes.titleChanged),
                 pdfPage: editRes.pdfPage,
                 stdPage: editRes.stdPage,
                 totalPdfPages: editRes.totalPdfPages,
                 mtimeMs: writeRes.mtimeMs,
                 size: writeRes.size,
                 sourcePdfPath: pdfPath,
+                xodoCopySynced: syncedCopy,
             };
         };
 
@@ -1590,6 +1626,7 @@ ipcMain.handle('tracker:update-bookmark', async (_event, payload = {}) => {
                     ? closeRes.newerCopyPath
                     : pdfPath;
                 await waitForFileWritable(pdfPath, 2000);
+                if (xodoCopyPath) await waitForFileWritable(xodoCopyPath, 1500);
                 result = await runUpdateAndWrite(retryRead);
             } else {
                 throw err;
@@ -1606,11 +1643,13 @@ ipcMain.handle('tracker:update-bookmark', async (_event, payload = {}) => {
             };
         }
 
+        xodoCopySynced = Boolean(result.xodoCopySynced);
         try {
             ensureTrackerPdfRenderer().invalidatePdf(pdfPath);
+            if (xodoCopyPath) ensureTrackerPdfRenderer().invalidatePdf(xodoCopyPath);
         } catch { /* ignore */ }
 
-        return { ...result, xodoClosed };
+        return { ...result, xodoClosed, xodoCopySynced };
     } catch (err) {
         return {
             ok: false,

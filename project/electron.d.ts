@@ -64,16 +64,19 @@ declare global {
         sourcePdfPath?: string;
         outlineIndex: number;
         expectedTitle?: string;
-        targetStdPage: number;
+        targetStdPage?: number;
+        newTitle?: string;
       }) => Promise<{
         ok: boolean;
         reason?: string;
         error?: string;
         xodoClosed?: boolean;
+        xodoCopySynced?: boolean;
         outlineIndex?: number;
         title?: string;
-        stdPage?: number;
-        pdfPage?: number;
+        titleChanged?: boolean;
+        stdPage?: number | null;
+        pdfPage?: number | null;
         totalPdfPages?: number;
         mtimeMs?: number;
         size?: number;
@@ -107,6 +110,7 @@ declare global {
       trackerTempMouseCapture?: (allowInteraction: boolean) => void;
       onTrackerClickThroughChanged?: (cb: (enabled: boolean) => void) => () => void;
       onTrackerSummoned?: (cb: () => void) => () => void;
+      onTrackerNavPage?: (cb: (delta: number) => void) => () => void;
       trackerSetSize?: (bounds: { width: number; anchorRight?: boolean }) => Promise<{ ok: boolean; width?: number; height?: number }>;
       trackerResizeStart?: (payload: { corner: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' }) => Promise<{ ok: boolean }>;
       trackerResizeMove?: () => void;

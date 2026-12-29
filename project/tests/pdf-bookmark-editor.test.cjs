@@ -6,6 +6,7 @@ const path = require('node:path');
 const { PDFDocument, PDFDict, PDFName, PDFArray, PDFNumber, PDFString } = require('pdf-lib');
 const {
     collectOutlineNodes,
+    renameDefaultPageTitle,
     updateBookmarkTargetInPdfBytes,
     writeFileAtomicallyWithRetry,
 } = require('../core/pdf-bookmark-editor');
@@ -109,6 +110,57 @@ test('updates nested direct Dest bookmark and bookmark without existing destinat
     const nodes = collectOutlineNodes(reloaded);
     assert.equal(getNodePageIndex(reloaded, nodes[1]), 99);
     assert.equal(getNodePageIndex(reloaded, nodes[2]), 249);
+});
+
+test('auto-renames default page labels and preserves custom bookmark titles', async () => {
+    assert.deepEqual(renameDefaultPageTitle('Page 600', 5, 5), { changed: true, title: 'Page 5' });
+    assert.deepEqual(renameDefaultPageTitle('page 12', 33, 33), { changed: true, title: 'page 33' });
+    assert.deepEqual(renameDefaultPageTitle('صفحة ٦٠٠', 5, 5), { changed: true, title: 'صفحة ٥' });
+    assert.deepEqual(renameDefaultPageTitle('ص 20', 44, 44), { changed: true, title: 'ص 44' });
+    assert.deepEqual(renameDefaultPageTitle('الحفظ الجديد', 5, 5), { changed: false, title: 'الحفظ الجديد' });
+
+    const doc = await PDFDocument.create();
+    for (let i = 0; i < 620; i++) doc.addPage([400, 600]);
+    const ctx = doc.context;
+    const bmDict = ctx.obj({
+        Title: PDFString.of('Page 600'),
+        A: ctx.obj({
+            S: PDFName.of('GoTo'),
+            D: ctx.obj([doc.getPage(599).ref, PDFName.of('XYZ'), 0, 0, 0]),
+        }),
+    });
+    const bmRef = ctx.register(bmDict);
+    const outlinesRef = ctx.register(ctx.obj({
+        Type: PDFName.of('Outlines'),
+        First: bmRef,
+        Last: bmRef,
+        Count: PDFNumber.of(1),
+    }));
+    bmDict.set(PDFName.of('Parent'), outlinesRef);
+    doc.catalog.set(PDFName.of('Outlines'), outlinesRef);
+
+    const moved = await updateBookmarkTargetInPdfBytes(await doc.save(), {
+        outlineIndex: 0,
+        expectedTitle: 'Page 600',
+        targetStdPage: 5,
+    });
+    assert.equal(moved.ok, true);
+    assert.equal(moved.title, 'Page 5');
+    assert.equal(moved.titleChanged, true);
+
+    const renamed = await updateBookmarkTargetInPdfBytes(moved.updatedBytes, {
+        outlineIndex: 0,
+        expectedTitle: 'Page 5',
+        newTitle: 'مراجعة سورة البقرة',
+    });
+    assert.equal(renamed.ok, true);
+    assert.equal(renamed.title, 'مراجعة سورة البقرة');
+    assert.equal(renamed.titleChanged, true);
+
+    const reloaded = await PDFDocument.load(renamed.updatedBytes);
+    const nodes = collectOutlineNodes(reloaded);
+    assert.equal(nodes[0].title, 'مراجعة سورة البقرة');
+    assert.equal(getNodePageIndex(reloaded, nodes[0]), 4);
 });
 
 test('writeFileAtomicallyWithRetry writes verified bytes cleanly', () => {
