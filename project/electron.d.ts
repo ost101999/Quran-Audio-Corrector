@@ -22,7 +22,13 @@ declare global {
       getTrackerState?: () => Promise<any>;
       getTrackerSurahs?: () => Promise<Array<{ id: number; name: string; ayahCount: number; startPage: number }>>;
       getTrackerPage?: (page: number) => Promise<any>;
-      getTrackerPdfPage?: (payload: { page: number; sourcePdfPath?: string; scale?: number; prefetchAdjacent?: boolean }) => Promise<{
+      getTrackerPdfPage?: (payload: {
+        page: number;
+        sourcePdfPath?: string;
+        scale?: number;
+        prefetchAdjacent?: boolean;
+        hiddenAnnotRects?: Array<{ nx1: number; ny1: number; nx2: number; ny2: number }>;
+      }) => Promise<{
         ok: boolean;
         reason?: string;
         imageDataUrl?: string;
@@ -137,6 +143,10 @@ declare global {
           annotIndex: number;
           nm?: string;
           subtype?: string;
+          nx1?: number;
+          ny1?: number;
+          nx2?: number;
+          ny2?: number;
         }>;
         bookmarkUpdates?: Array<{
           outlineIndex: number;
@@ -144,6 +154,8 @@ declare global {
           targetStdPage?: number;
           newTitle?: string;
         }>;
+        reopenXodo?: boolean;
+        reopenPage?: number;
       }) => Promise<{
         ok: boolean;
         bookmarksUpdated?: number;
@@ -159,6 +171,7 @@ declare global {
         error?: string;
         xodoClosed?: boolean;
         xodoCopySynced?: boolean;
+        xodoReopened?: boolean;
         mtimeMs?: number;
         size?: number;
         sourcePdfPath?: string;

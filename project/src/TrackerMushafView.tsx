@@ -374,9 +374,11 @@ export default function TrackerMushafView() {
     orig?: PendingAnnotation;
     stageRect: DOMRect;
   } | null>(null);
-  const savePendingAnnotsRef = useRef<() => Promise<void>>(async () => {});
+  const savePendingAnnotsRef = useRef<(opts?: { reopenXodo?: boolean }) => Promise<void>>(async () => {});
   const undoPageAnnotRef = useRef<() => void>(() => {});
   const deleteSelectedAnnotRef = useRef<() => void>(() => {});
+  const ctrlSHoldTimerRef = useRef<number | null>(null);
+  const ctrlSHoldFiredRef = useRef<boolean>(false);
   const isPdfDisplayActiveRef = useRef<boolean>(false);
 
   useEffect(() => { drawModeRef.current = drawMode; }, [drawMode]);
@@ -601,7 +603,22 @@ export default function TrackerMushafView() {
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyS') {
         e.preventDefault();
-        void savePendingAnnotsRef.current();
+        if (!e.repeat && ctrlSHoldTimerRef.current === null) {
+          ctrlSHoldFiredRef.current = false;
+          ctrlSHoldTimerRef.current = window.setTimeout(() => {
+            ctrlSHoldTimerRef.current = null;
+            ctrlSHoldFiredRef.current = true;
+            void savePendingAnnotsRef.current({ reopenXodo: true });
+          }, 380);
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyW') {
+        e.preventDefault();
+        if (!e.repeat) {
+          void savePendingAnnotsRef.current({ reopenXodo: false });
+        }
         return;
       }
 
@@ -717,12 +734,31 @@ export default function TrackerMushafView() {
       else if (delta < 0) stepPageByMouse(-1);
     });
 
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'KeyS' || e.key === 'Control' || e.key === 'Meta') {
+        if (ctrlSHoldTimerRef.current !== null) {
+          window.clearTimeout(ctrlSHoldTimerRef.current);
+          ctrlSHoldTimerRef.current = null;
+          if (!ctrlSHoldFiredRef.current && e.code === 'KeyS') {
+            showToast('اضغط مطوّلاً على Ctrl+S للحفظ وإعادة فتح Xodo (أو Ctrl+W للحفظ فقط)', 1800);
+          }
+        }
+        ctrlSHoldFiredRef.current = false;
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
     window.addEventListener('mousedown', onMouseDown, true);
     window.addEventListener('mouseup', onSideButtonSuppress, true);
     window.addEventListener('auxclick', onSideButtonSuppress, true);
     return () => {
+      if (ctrlSHoldTimerRef.current !== null) {
+        window.clearTimeout(ctrlSHoldTimerRef.current);
+        ctrlSHoldTimerRef.current = null;
+      }
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('mousedown', onMouseDown, true);
       window.removeEventListener('mouseup', onSideButtonSuppress, true);
       window.removeEventListener('auxclick', onSideButtonSuppress, true);
@@ -905,8 +941,14 @@ export default function TrackerMushafView() {
     const api = window.correctorAPI;
     if (!api?.getTrackerPdfPage) return;
     const seq = ++pdfReqSeqRef.current;
+    const hiddenForPage = pendingAnnotDeletionsRef.current
+      .filter((d) => d.stdPage === pageNum)
+      .map(({ nx1, ny1, nx2, ny2 }) => ({ nx1, ny1, nx2, ny2 }));
+    const hiddenSig = hiddenForPage.length > 0
+      ? `|h:${hiddenForPage.map((r) => `${r.nx1.toFixed(4)},${r.ny1.toFixed(4)},${r.nx2.toFixed(4)},${r.ny2.toFixed(4)}`).join(';')}`
+      : '';
     const cachePrefix = studentPdfPath || activePdfSourceRef.current || '__auto__';
-    const cacheKey = `${cachePrefix}|${pageNum}`;
+    const cacheKey = `${cachePrefix}|${pageNum}${hiddenSig}`;
 
     if (!bypassCache) {
       const cached = pdfCacheRef.current.get(cacheKey);
@@ -920,7 +962,8 @@ export default function TrackerMushafView() {
       const res = await api.getTrackerPdfPage({
         page: pageNum,
         sourcePdfPath: studentPdfPath || undefined,
-        prefetchAdjacent: true,
+        prefetchAdjacent: hiddenForPage.length === 0,
+        hiddenAnnotRects: hiddenForPage,
       });
       if (pdfReqSeqRef.current !== seq) return;
       if (res?.ok && res.imageDataUrl && res.width && res.height) {
@@ -943,7 +986,7 @@ export default function TrackerMushafView() {
           if (oldest) pdfCacheRef.current.delete(oldest);
         }
         pdfCacheRef.current.set(cacheKey, item);
-        if (resolvedSource) {
+        if (resolvedSource && !hiddenSig) {
           pdfCacheRef.current.set(`${resolvedSource}|${pageNum}`, item);
         }
         setPdfPageData(item);
@@ -960,10 +1003,18 @@ export default function TrackerMushafView() {
     }
   }, [studentPdfPath]);
 
+  const currentPageHiddenSig = useMemo(
+    () => pendingAnnotDeletions
+      .filter((d) => d.stdPage === displayedPage)
+      .map((d) => `${d.annotIndex}`)
+      .join(','),
+    [pendingAnnotDeletions, displayedPage]
+  );
+
   useEffect(() => {
     if (viewMode !== 'pdf') return;
     void fetchStudentPdfPage(displayedPage, false);
-  }, [viewMode, displayedPage, studentPdfPath, fetchStudentPdfPage]);
+  }, [viewMode, displayedPage, studentPdfPath, currentPageHiddenSig, fetchStudentPdfPage]);
 
   const totalPendingChanges = pendingAnnots.length + pendingBookmarkUpdates.length + pendingAnnotDeletions.length;
 
@@ -993,10 +1044,11 @@ export default function TrackerMushafView() {
     };
   }, [drawMode, isPdfDisplayActive, displayedPage, activePdfPath, pdfPageData?.mtimeMs]);
 
-  const savePendingAnnots = useCallback(async () => {
+  const savePendingAnnots = useCallback(async (opts?: { reopenXodo?: boolean }) => {
     if (savingAnnots || (pendingAnnots.length === 0 && pendingBookmarkUpdates.length === 0 && pendingAnnotDeletions.length === 0)) return;
     const api = window.correctorAPI;
     if (!api?.saveTrackerAllChanges && !api?.saveTrackerAnnotations) return;
+    const reopenXodo = Boolean(opts?.reopenXodo);
     setSavingAnnots(true);
     try {
       const annPayload = pendingAnnots.map(({ stdPage, tool, nx1, ny1, nx2, ny2 }) => ({
@@ -1007,11 +1059,15 @@ export default function TrackerMushafView() {
         nx2,
         ny2,
       }));
-      const delPayload = pendingAnnotDeletions.map(({ stdPage, annotIndex, nm, subtype }) => ({
+      const delPayload = pendingAnnotDeletions.map(({ stdPage, annotIndex, nm, subtype, nx1, ny1, nx2, ny2 }) => ({
         stdPage,
         annotIndex,
         nm,
         subtype,
+        nx1,
+        ny1,
+        nx2,
+        ny2,
       }));
       const res = api.saveTrackerAllChanges
         ? await api.saveTrackerAllChanges({
@@ -1019,6 +1075,8 @@ export default function TrackerMushafView() {
             annotations: annPayload,
             annotationDeletions: delPayload,
             bookmarkUpdates: pendingBookmarkUpdates,
+            reopenXodo,
+            reopenPage: displayedPageRef.current || displayedPage,
           })
         : await api.saveTrackerAnnotations!({
             sourcePdfPath: activePdfPath || undefined,
@@ -1040,9 +1098,12 @@ export default function TrackerMushafView() {
         if (anCount > 0) parts.push(`${toHindiDigits(anCount)} رسم`);
         if (delCount > 0) parts.push(`حذف ${toHindiDigits(delCount)}`);
         if (bmCount > 0) parts.push(`${toHindiDigits(bmCount)} علامة`);
-        const xodoNote = res.xodoClosed
-          ? ' • أُغلق Xodo للحفظ'
-          : (res.xodoCopySynced ? ' • تم التحديث في PDF وXodo' : '');
+        const reopened = 'xodoReopened' in res && Boolean(res.xodoReopened);
+        const xodoNote = reopened
+          ? ' • أُعيد فتح Xodo على نفس الصفحة'
+          : res.xodoClosed
+            ? ' • أُغلق Xodo للحفظ'
+            : (res.xodoCopySynced ? ' • تم التحديث في PDF وXodo' : '');
         showToast(`تم حفظ ${parts.join(' + ') || 'التعديلات'} ✓${xodoNote}`, 2200);
       } else {
         showToast(res?.error || 'تعذر حفظ التعديلات في ملف PDF', 2200);
@@ -1882,7 +1943,7 @@ export default function TrackerMushafView() {
                   type="button"
                   disabled={savingAnnots}
                   onClick={() => { void savePendingAnnots(); }}
-                  title="حفظ كل التعديلات في PDF وXodo (Ctrl+S)"
+                  title="حفظ كل التعديلات (Ctrl+W للحفظ • Ctrl+S مطوّلاً للحفظ وإعادة فتح Xodo)"
                   className="hud-no-drag h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1.5 leading-none bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white border-0 outline-none ring-0 focus:outline-none focus:ring-0 shadow-sm transition-colors shrink-0 cursor-pointer"
                 >
                   {savingAnnots ? <Loader2 size={12} className="animate-spin shrink-0" /> : <Save size={12} className="shrink-0" />}
@@ -2352,7 +2413,7 @@ export default function TrackerMushafView() {
                           type="button"
                           disabled={totalPendingChanges === 0 || savingAnnots}
                           onClick={() => { void savePendingAnnots(); }}
-                          title="حفظ في ملف PDF وXodo (Ctrl+S)"
+                          title="حفظ (Ctrl+W للحفظ • Ctrl+S مطوّلاً للحفظ وإعادة فتح Xodo)"
                           className="h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1.5 leading-none bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white border-0 outline-none ring-0 focus:outline-none focus:ring-0 transition-colors cursor-pointer"
                         >
                           {savingAnnots ? <Loader2 size={12} className="animate-spin shrink-0" /> : <Save size={12} className="shrink-0" />}
@@ -2522,14 +2583,13 @@ export default function TrackerMushafView() {
                           />
                         )}
 
-                        {/* Layer 4a: Existing PDF/Xodo annotations selection & pending-delete indicators */}
-                        {(selectedExistingKey || pendingAnnotDeletions.some(d => d.stdPage === displayedPage)) && (
+                        {/* Layer 4a: Existing PDF/Xodo annotation selection indicator (deleted items are genuinely erased from the rendered page) */}
+                        {drawMode && selectedExistingKey && (
                           <div className="pointer-events-none absolute inset-0 z-20">
                             {existingPageAnnots.map((ex) => {
                               const key = existingAnnotKey(ex);
                               const isDeleted = pendingAnnotDeletions.some((d) => existingAnnotKey(d) === key);
-                              const isSel = drawMode && selectedExistingKey === key && !isDeleted;
-                              if (!isDeleted && !isSel) return null;
+                              if (isDeleted || selectedExistingKey !== key) return null;
                               return (
                                 <div
                                   key={`ex_${key}`}
@@ -2539,26 +2599,20 @@ export default function TrackerMushafView() {
                                     width: `${Math.max(0.4, (ex.nx2 - ex.nx1) * 100)}%`,
                                     height: `${Math.max(0.4, (ex.ny2 - ex.ny1) * 100)}%`,
                                   }}
-                                  className={`absolute rounded-sm transition-all ${
-                                    isDeleted
-                                      ? 'bg-white/70 border border-dashed border-rose-400/80'
-                                      : 'bg-rose-500/12 ring-2 ring-rose-500/90'
-                                  }`}
+                                  className="absolute rounded-sm bg-rose-500/12 ring-2 ring-rose-500/90 transition-all"
                                 >
-                                  {isSel && (
-                                    <button
-                                      type="button"
-                                      onPointerDown={(ev) => ev.stopPropagation()}
-                                      onClick={(ev) => {
-                                        ev.stopPropagation();
-                                        queueExistingAnnotDeletion(ex);
-                                      }}
-                                      title="حذف العلامة القديمة (Delete)"
-                                      className="pointer-events-auto absolute -top-2.5 -right-2.5 z-30 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white shadow flex items-center justify-center cursor-pointer"
-                                    >
-                                      <X size={11} />
-                                    </button>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onPointerDown={(ev) => ev.stopPropagation()}
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      queueExistingAnnotDeletion(ex);
+                                    }}
+                                    title="حذف العلامة القديمة (Delete)"
+                                    className="pointer-events-auto absolute -top-2.5 -right-2.5 z-30 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white shadow flex items-center justify-center cursor-pointer"
+                                  >
+                                    <X size={11} />
+                                  </button>
                                 </div>
                               );
                             })}

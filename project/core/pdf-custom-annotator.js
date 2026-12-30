@@ -283,16 +283,40 @@ async function listPageAnnotationsFromPdfBytes(pdfBytes, stdPage, { pageOffset =
         });
         if (nums.some((n) => !Number.isFinite(n))) continue;
 
-        const rx1 = Math.min(nums[0], nums[2]);
-        const rx2 = Math.max(nums[0], nums[2]);
-        const ry1 = Math.min(nums[1], nums[3]);
-        const ry2 = Math.max(nums[1], nums[3]);
+        let rx1 = Math.min(nums[0], nums[2]);
+        let rx2 = Math.max(nums[0], nums[2]);
+        let ry1 = Math.min(nums[1], nums[3]);
+        let ry2 = Math.max(nums[1], nums[3]);
+
+        // Xodo horizontal/vertical Ink & Line strokes often store a zero-height (or zero-width) Rect
+        // while their visible thickness comes from /BS /W (stroke width) or /AP BBox.
+        let strokePad = 0;
+        const bsDict = dict.lookupMaybe(PDFName.of('BS'), PDFDict);
+        if (bsDict) {
+            const wObj = bsDict.get(PDFName.of('W'));
+            const wVal = wObj ? doc.context.lookup(wObj) : null;
+            const wNum = wVal && typeof wVal.asNumber === 'function' ? wVal.asNumber() : Number(wVal);
+            if (Number.isFinite(wNum) && wNum > 0) strokePad = wNum / 2;
+        }
+        const minPad = (subtype === '/Ink' || subtype === '/Line' || subtype === '/PolyLine')
+            ? Math.max(strokePad, 8)
+            : strokePad;
+        if (ry2 - ry1 < minPad * 2) {
+            const midY = (ry1 + ry2) / 2;
+            ry1 = midY - Math.max(minPad, 6);
+            ry2 = midY + Math.max(minPad, 6);
+        }
+        if (rx2 - rx1 < minPad * 2) {
+            const midX = (rx1 + rx2) / 2;
+            rx1 = midX - Math.max(minPad, 6);
+            rx2 = midX + Math.max(minPad, 6);
+        }
 
         const nx1 = clamp01((rx1 - box.x) / bw);
         const nx2 = clamp01((rx2 - box.x) / bw);
         const ny1 = clamp01(1 - (ry2 - box.y) / bh);
         const ny2 = clamp01(1 - (ry1 - box.y) / bh);
-        if (nx2 - nx1 < 0.002 || ny2 - ny1 < 0.002) continue;
+        if (nx2 - nx1 < 0.002 && ny2 - ny1 < 0.002) continue;
 
         items.push({
             stdPage: cleanStd,
@@ -361,6 +385,39 @@ async function deleteAnnotationsFromPdfBytes(pdfBytes, deletions = [], { pageOff
                     const stStr = stObj ? String(doc.context.lookup(stObj) || stObj) : '';
                     if (!wantSubtype || stStr === wantSubtype) {
                         matchedIdx = wantIdx;
+                    }
+                }
+            }
+            if (matchedIdx < 0 && Number.isFinite(Number(del.nx1)) && Number.isFinite(Number(del.ny1))) {
+                const box = getPageVisibleBox(page);
+                const bw = Math.max(1, box.width);
+                const bh = Math.max(1, box.height);
+                for (let i = 0; i < annotsArray.size(); i++) {
+                    if (indicesToRemove.has(i)) continue;
+                    const dict = doc.context.lookupMaybe(annotsArray.get(i), PDFDict);
+                    if (!dict) continue;
+                    const stObj = dict.get(PDFName.of('Subtype'));
+                    const stStr = stObj ? String(doc.context.lookup(stObj) || stObj) : '';
+                    if (wantSubtype && stStr !== wantSubtype) continue;
+                    const rectArr = dict.lookupMaybe(PDFName.of('Rect'), PDFArray);
+                    if (!rectArr || rectArr.size() < 4) continue;
+                    const nums = [0, 1, 2, 3].map((k) => {
+                        const v = doc.context.lookup(rectArr.get(k));
+                        return v && typeof v.asNumber === 'function' ? v.asNumber() : Number(v);
+                    });
+                    if (nums.some((n) => !Number.isFinite(n))) continue;
+                    const nx1 = clamp01((Math.min(nums[0], nums[2]) - box.x) / bw);
+                    const nx2 = clamp01((Math.max(nums[0], nums[2]) - box.x) / bw);
+                    const ny1 = clamp01(1 - (Math.max(nums[1], nums[3]) - box.y) / bh);
+                    const ny2 = clamp01(1 - (Math.min(nums[1], nums[3]) - box.y) / bh);
+                    if (
+                        Math.abs(nx1 - Number(del.nx1)) <= 0.015 &&
+                        Math.abs(ny1 - Number(del.ny1)) <= 0.015 &&
+                        Math.abs(nx2 - Number(del.nx2)) <= 0.015 &&
+                        Math.abs(ny2 - Number(del.ny2)) <= 0.015
+                    ) {
+                        matchedIdx = i;
+                        break;
                     }
                 }
             }

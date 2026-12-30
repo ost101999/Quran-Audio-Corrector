@@ -161,8 +161,18 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
         return win;
     };
 
-    const runRenderInWindow = async ({ readablePath, mtimeMs, size, stdPage, scale, pageOffset }) => {
+    const runRenderInWindow = async ({ readablePath, mtimeMs, size, stdPage, scale, pageOffset, hiddenAnnotRects = [] }) => {
         const win = await ensureOffscreenReady();
+        const cleanHidden = Array.isArray(hiddenAnnotRects)
+            ? hiddenAnnotRects
+                .filter(r => r && Number.isFinite(Number(r.nx1)) && Number.isFinite(Number(r.ny1)) && Number.isFinite(Number(r.nx2)) && Number.isFinite(Number(r.ny2)))
+                .map(r => ({
+                    nx1: clamp(Number(r.nx1), 0, 1),
+                    ny1: clamp(Number(r.ny1), 0, 1),
+                    nx2: clamp(Number(r.nx2), 0, 1),
+                    ny2: clamp(Number(r.ny2), 0, 1),
+                }))
+            : [];
         const payload = {
             readablePath,
             mtimeMs,
@@ -170,6 +180,7 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
             stdPage: clamp(Math.trunc(Number(stdPage) || 1), 1, 604),
             scale: Number(scale) || DEFAULT_SCALE,
             pageOffset: Number.isFinite(Number(pageOffset)) ? Math.trunc(Number(pageOffset)) : 0,
+            hiddenAnnotRects: cleanHidden,
         };
 
         return win.webContents.executeJavaScript(`
@@ -218,6 +229,27 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
 
                 try {
                     await page.render({ canvasContext: ctx, viewport, annotationMode: 2 }).promise;
+                    if (Array.isArray(req.hiddenAnnotRects) && req.hiddenAnnotRects.length > 0) {
+                        const cleanCanvas = document.createElement('canvas');
+                        cleanCanvas.width = canvas.width;
+                        cleanCanvas.height = canvas.height;
+                        const cleanCtx = cleanCanvas.getContext('2d', { alpha: false });
+                        cleanCtx.fillStyle = '#ffffff';
+                        cleanCtx.fillRect(0, 0, cleanCanvas.width, cleanCanvas.height);
+                        await page.render({ canvasContext: cleanCtx, viewport, annotationMode: 0 }).promise;
+                        const padPx = Math.max(3, Math.round(req.scale * 2));
+                        for (const r of req.hiddenAnnotRects) {
+                            const sx = Math.max(0, Math.floor(r.nx1 * canvas.width) - padPx);
+                            const sy = Math.max(0, Math.floor(r.ny1 * canvas.height) - padPx);
+                            const ex = Math.min(canvas.width, Math.ceil(r.nx2 * canvas.width) + padPx);
+                            const ey = Math.min(canvas.height, Math.ceil(r.ny2 * canvas.height) + padPx);
+                            const sw = ex - sx;
+                            const sh = ey - sy;
+                            if (sw > 0 && sh > 0) {
+                                ctx.drawImage(cleanCanvas, sx, sy, sw, sh, sx, sy, sw, sh);
+                            }
+                        }
+                    }
                 } finally {
                     try { page.cleanup(); } catch {}
                 }
@@ -389,7 +421,7 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
 
     let jobSeq = 0;
 
-    const enqueueRender = (sourcePdfPath, stdPage, { scale = DEFAULT_SCALE, pageOffset = 0, priority = 0 } = {}) => {
+    const enqueueRender = (sourcePdfPath, stdPage, { scale = DEFAULT_SCALE, pageOffset = 0, priority = 0, hiddenAnnotRects = [] } = {}) => {
         if (disposed) return Promise.resolve({ ok: false, reason: 'DISPOSED' });
         const fresh = getPdfFreshness(sourcePdfPath);
         if (!fresh.ok) return Promise.resolve(fresh);
@@ -403,7 +435,11 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
         const p = clamp(Math.trunc(Number(stdPage) || 1), 1, 604);
         const effScale = Number(scale) || DEFAULT_SCALE;
         const off = Number.isFinite(Number(pageOffset)) ? Math.trunc(Number(pageOffset)) : 0;
-        const cacheKey = `${fresh.readablePath}|${fresh.mtimeMs}|${fresh.size}|${p}|${effScale}|${off}`;
+        const cleanHidden = Array.isArray(hiddenAnnotRects) ? hiddenAnnotRects : [];
+        const hiddenKey = cleanHidden.length > 0
+            ? cleanHidden.map(r => `${Number(r.nx1).toFixed(4)},${Number(r.ny1).toFixed(4)},${Number(r.nx2).toFixed(4)},${Number(r.ny2).toFixed(4)}`).join(';')
+            : '';
+        const cacheKey = `${fresh.readablePath}|${fresh.mtimeMs}|${fresh.size}|${p}|${effScale}|${off}|${hiddenKey}`;
 
         const cached = lruCache.get(cacheKey);
         if (cached) {
@@ -432,6 +468,7 @@ function createTrackerPdfRenderer({ BrowserWindow, baseDir = path.join(__dirname
                     stdPage: p,
                     scale: effScale,
                     pageOffset: off,
+                    hiddenAnnotRects: cleanHidden,
                 },
                 resolve: (val) => {
                     pendingJobs.delete(cacheKey);

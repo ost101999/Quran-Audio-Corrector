@@ -1408,7 +1408,8 @@ ipcMain.handle('tracker:get-pdf-page', async (_event, payload = {}) => {
     }
     const renderer = ensureTrackerPdfRenderer();
     const scale = Number(payload?.scale) || undefined;
-    const res = await renderer.renderStdPage(pdfPath, page, { scale });
+    const hiddenAnnotRects = Array.isArray(payload?.hiddenAnnotRects) ? payload.hiddenAnnotRects : [];
+    const res = await renderer.renderStdPage(pdfPath, page, { scale, hiddenAnnotRects });
     if (res?.ok && payload?.prefetchAdjacent !== false) {
         renderer.prefetchStdPages(pdfPath, [page + 1, page - 1], { scale });
     }
@@ -1723,6 +1724,126 @@ ipcMain.handle('tracker:list-page-annotations', async (_event, payload = {}) => 
     }
 });
 
+async function reopenPdfInXodoAtPage(pdfPath, targetStdPage = 1) {
+    if (process.platform !== 'win32' || !pdfPath || !fs.existsSync(pdfPath)) {
+        return { reopened: false };
+    }
+    const targetPage = Math.max(1, Math.min(604, Math.trunc(Number(targetStdPage) || 1)));
+    try {
+        await shell.openPath(pdfPath);
+        // Wait for Xodo window to appear and load the PDF tab, then jump to targetPage
+        const psScript = [
+            "Add-Type -AssemblyName System.Windows.Forms, UIAutomationClient, UIAutomationTypes",
+            "Add-Type @'",
+            "using System;",
+            "using System.Text;",
+            "using System.Runtime.InteropServices;",
+            "public class XodoReopenWin {",
+            "  public struct POINT { public int X; public int Y; }",
+            "  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);",
+            "  [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);",
+            "  [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr hWnd);",
+            "  [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd);",
+            "  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);",
+            "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);",
+            "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);",
+            "  [DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);",
+            "  [DllImport(\"user32.dll\")] public static extern bool GetCursorPos(out POINT lpPoint);",
+            "  [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y);",
+            "  [DllImport(\"user32.dll\")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);",
+            "  [DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);",
+            "  public static IntPtr FindXodo() {",
+            "    IntPtr found = IntPtr.Zero;",
+            "    EnumWindows((h, l) => {",
+            "      if (!IsWindowVisible(h)) return true;",
+            "      var sb = new StringBuilder(512);",
+            "      GetWindowText(h, sb, 512);",
+            "      string t = sb.ToString();",
+            "      if (t.IndexOf(\"Xodo\", StringComparison.OrdinalIgnoreCase) >= 0) { found = h; return false; }",
+            "      uint pid = 0; GetWindowThreadProcessId(h, out pid);",
+            "      try {",
+            "        var p = System.Diagnostics.Process.GetProcessById((int)pid);",
+            "        if (p.ProcessName.IndexOf(\"Xodo\", StringComparison.OrdinalIgnoreCase) >= 0) { found = h; return false; }",
+            "      } catch {}",
+            "      return true;",
+            "    }, IntPtr.Zero);",
+            "    return found;",
+            "  }",
+            "  public static void SendCtrlG() {",
+            "    keybd_event(0x11, 0, 0, UIntPtr.Zero);",
+            "    keybd_event(0x47, 0, 0, UIntPtr.Zero);",
+            "    keybd_event(0x47, 0, 2, UIntPtr.Zero);",
+            "    keybd_event(0x11, 0, 2, UIntPtr.Zero);",
+            "  }",
+            "}",
+            "'@",
+            "$hwnd = [IntPtr]::Zero",
+            "$deadline = (Get-Date).AddMilliseconds(4500)",
+            "while ((Get-Date) -lt $deadline) {",
+            "  $hwnd = [XodoReopenWin]::FindXodo()",
+            "  if ($hwnd -ne [IntPtr]::Zero) { break }",
+            "  Start-Sleep -Milliseconds 180",
+            "}",
+            "if ($hwnd -eq [IntPtr]::Zero) { Write-Output 'NO_XODO'; exit 0 }",
+            "Start-Sleep -Milliseconds 750",
+            "if ([XodoReopenWin]::IsIconic($hwnd)) { [XodoReopenWin]::ShowWindow($hwnd, 9) | Out-Null }",
+            "[XodoReopenWin]::SetForegroundWindow($hwnd) | Out-Null",
+            "Start-Sleep -Milliseconds 180",
+            "$uia = [System.Windows.Automation.AutomationElement]",
+            "$rootEl = $uia::FromHandle($hwnd)",
+            "$pdfPage = " + targetPage,
+            "try {",
+            "  $totCond = New-Object System.Windows.Automation.PropertyCondition($uia::AutomationIdProperty, 'TotalPagesTextBox')",
+            "  $totEl = $rootEl.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $totCond)",
+            "  if ($totEl) {",
+            "    $totVal = 0",
+            "    if ([int]::TryParse(($totEl.Current.Name -replace '[^0-9]', ''), [ref]$totVal)) {",
+            "      if ($totVal -ge 618 -and $totVal -le 625 -and $pdfPage -eq 1) { $pdfPage = 2 }",
+            "      elseif ($totVal -eq 605) { $pdfPage = $pdfPage + 1 }",
+            "    }",
+            "  }",
+            "} catch {}",
+            "$clickedBox = $false",
+            "try {",
+            "  $cpCond = New-Object System.Windows.Automation.PropertyCondition($uia::AutomationIdProperty, 'CurrentPageTextBlock')",
+            "  $cpEl = $rootEl.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cpCond)",
+            "  if ($cpEl -and -not $cpEl.Current.IsOffscreen) {",
+            "    $r = $cpEl.Current.BoundingRectangle",
+            "    if ($r.Width -gt 2 -and $r.Height -gt 2) {",
+            "      $cx = [int]($r.X + $r.Width / 2)",
+            "      $cy = [int]($r.Y + $r.Height / 2)",
+            "      $pt = New-Object XodoReopenWin+POINT",
+            "      [XodoReopenWin]::GetCursorPos([ref]$pt) | Out-Null",
+            "      [XodoReopenWin]::SetCursorPos($cx, $cy) | Out-Null",
+            "      [XodoReopenWin]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)",
+            "      [XodoReopenWin]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)",
+            "      Start-Sleep -Milliseconds 180",
+            "      [XodoReopenWin]::SetCursorPos($pt.X, $pt.Y) | Out-Null",
+            "      $clickedBox = $true",
+            "    }",
+            "  }",
+            "} catch {}",
+            "if (-not $clickedBox) {",
+            "  [XodoReopenWin]::SendCtrlG()",
+            "  Start-Sleep -Milliseconds 180",
+            "}",
+            "[System.Windows.Forms.SendKeys]::SendWait('{HOME}+{END}{BACKSPACE}')",
+            "Start-Sleep -Milliseconds 60",
+            "[System.Windows.Forms.SendKeys]::SendWait(\"$pdfPage\")",
+            "Start-Sleep -Milliseconds 80",
+            "[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')",
+            "Write-Output \"REOPENED:$pdfPage\"",
+        ].join('\n');
+
+        const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+        const out = await runExec('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', encoded], { timeout: 10000 });
+        const stdout = String(out?.stdout || '').trim();
+        return { reopened: stdout.includes('REOPENED:') };
+    } catch {
+        return { reopened: false };
+    }
+}
+
 ipcMain.handle('tracker:save-all-changes', async (_event, payload = {}) => {
     const explicitPath = String(payload?.sourcePdfPath || '').trim();
     const pdfPath = (explicitPath && fs.existsSync(explicitPath))
@@ -1735,6 +1856,8 @@ ipcMain.handle('tracker:save-all-changes', async (_event, payload = {}) => {
     const annotations = Array.isArray(payload?.annotations) ? payload.annotations : [];
     const annotationDeletions = Array.isArray(payload?.annotationDeletions) ? payload.annotationDeletions : [];
     const bookmarkUpdates = Array.isArray(payload?.bookmarkUpdates) ? payload.bookmarkUpdates : [];
+    const reopenXodo = Boolean(payload?.reopenXodo);
+    const reopenPage = Number(payload?.reopenPage) || 1;
     if (annotations.length === 0 && annotationDeletions.length === 0 && bookmarkUpdates.length === 0) {
         return { ok: true, bookmarksUpdated: 0, annotationsDeleted: 0, annotationsWritten: 0 };
     }
@@ -1802,7 +1925,13 @@ ipcMain.handle('tracker:save-all-changes', async (_event, payload = {}) => {
             };
         });
 
-        return result;
+        let xodoReopened = false;
+        if (result?.ok && reopenXodo) {
+            const reopenRes = await reopenPdfInXodoAtPage(pdfPath, reopenPage);
+            xodoReopened = Boolean(reopenRes?.reopened);
+        }
+
+        return { ...result, xodoReopened };
     } catch (err) {
         return {
             ok: false,
