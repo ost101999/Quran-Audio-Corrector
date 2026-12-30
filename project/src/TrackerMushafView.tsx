@@ -70,6 +70,8 @@ interface TrackerPosition {
   offTrackTargetIdx?: number | null;
   offTrackPage?: number | null;
   localSearchRange?: { minPage: number; maxPage: number } | null;
+  mushaf620Page?: number | null;
+  mushaf620YFrac?: number | null;
 }
 
 interface TrackerTelemetry {
@@ -299,6 +301,8 @@ export default function TrackerMushafView() {
   const [lineLayouts, setLineLayouts] = useState<Record<number, LineLayoutInfo>>({});
   const [prevPagePreview, setPrevPagePreview] = useState<NextPagePreview | null>(null);
   const [nextPagePreview, setNextPagePreview] = useState<NextPagePreview | null>(null);
+  const [prevPagePreview620, setPrevPagePreview620] = useState<NextPagePreview | null>(null);
+  const [nextPagePreview620, setNextPagePreview620] = useState<NextPagePreview | null>(null);
   const [viewMode, setViewMode] = useState<'pdf' | 'digital'>('pdf');
   const [pdfPageData, setPdfPageData] = useState<PdfPageData | null>(null);
   const [pdfInitialChecked, setPdfInitialChecked] = useState<boolean>(false);
@@ -363,6 +367,7 @@ export default function TrackerMushafView() {
   const xodoTargetPageRef = useRef<number>(1);
   const lastMouseNavAtRef = useRef<number>(0);
   const drawModeRef = useRef<boolean>(false);
+  const showBookmarksSidebarRef = useRef<boolean>(false);
   const drawToolRef = useRef<DrawTool>('white-box');
   const draftAnnotRef = useRef<PendingAnnotation | null>(null);
   const drawDragRef = useRef<{
@@ -380,8 +385,22 @@ export default function TrackerMushafView() {
   const ctrlSHoldTimerRef = useRef<number | null>(null);
   const ctrlSHoldFiredRef = useRef<boolean>(false);
   const isPdfDisplayActiveRef = useRef<boolean>(false);
+  const isMushaf620LayoutRef = useRef<boolean>(false);
 
-  useEffect(() => { drawModeRef.current = drawMode; }, [drawMode]);
+  useEffect(() => {
+    drawModeRef.current = drawMode;
+    if (drawMode && peekTimerRef.current !== null) {
+      window.clearTimeout(peekTimerRef.current);
+      peekTimerRef.current = null;
+    }
+  }, [drawMode]);
+  useEffect(() => {
+    showBookmarksSidebarRef.current = showBookmarksSidebar;
+    if (showBookmarksSidebar && peekTimerRef.current !== null) {
+      window.clearTimeout(peekTimerRef.current);
+      peekTimerRef.current = null;
+    }
+  }, [showBookmarksSidebar]);
   useEffect(() => { drawToolRef.current = drawTool; }, [drawTool]);
 
   const isClickThrough = !drawMode && !interactiveOverride && (pageOpacity < 0.99 || explicitClickThrough);
@@ -414,6 +433,8 @@ export default function TrackerMushafView() {
       setSurahStarts(Array.isArray(res?.surahStarts) ? res.surahStarts : []);
       setPrevPagePreview(res?.prevPagePreview || null);
       setNextPagePreview(res?.nextPagePreview || null);
+      setPrevPagePreview620(res?.prevPagePreview620 || res?.prevPagePreview || null);
+      setNextPagePreview620(res?.nextPagePreview620 || res?.nextPagePreview || null);
     } catch { /* ignore */ }
   }, []);
 
@@ -439,9 +460,10 @@ export default function TrackerMushafView() {
       peekTimerRef.current = null;
     }
     void loadPage(p);
-    if (!persistent) {
+    if (!persistent && !drawModeRef.current && !showBookmarksSidebarRef.current) {
       peekTimerRef.current = window.setTimeout(() => {
         peekTimerRef.current = null;
+        if (drawModeRef.current || showBookmarksSidebarRef.current) return;
         manualPeekUntilRef.current = 0;
         setIsPeeking(false);
         if (latestTrackedPageRef.current && latestTrackedPageRef.current !== loadedPageRef.current) {
@@ -458,6 +480,7 @@ export default function TrackerMushafView() {
       if (peekTimerRef.current !== null) window.clearTimeout(peekTimerRef.current);
       peekTimerRef.current = window.setTimeout(() => {
         peekTimerRef.current = null;
+        if (drawModeRef.current || showBookmarksSidebarRef.current) return;
         manualPeekUntilRef.current = 0;
         setIsPeeking(false);
         if (latestTrackedPageRef.current && latestTrackedPageRef.current !== loadedPageRef.current) {
@@ -493,13 +516,16 @@ export default function TrackerMushafView() {
       if (!alive || !st) return;
       setTrackerState(st);
       const nextCursor = st.position?.cursorIdx ?? -1;
-      const nextPage = st.position?.page || 1;
+      const nextPage = (isMushaf620LayoutRef.current && st.position?.mushaf620Page)
+        ? st.position.mushaf620Page
+        : (st.position?.page || 1);
       latestTrackedPageRef.current = nextPage;
 
       if (nextCursor !== lastTrackedCursorRef.current || nextPage !== loadedPageRef.current) {
         lastTrackedCursorRef.current = nextCursor;
         const currentlyPeeking = Date.now() < manualPeekUntilRef.current;
-        if (!currentlyPeeking && nextPage !== loadedPageRef.current) {
+        const lockedByUi = drawModeRef.current || showBookmarksSidebarRef.current;
+        if (!currentlyPeeking && !lockedByUi && nextPage !== loadedPageRef.current) {
           void loadPage(nextPage);
         }
       }
@@ -872,7 +898,16 @@ export default function TrackerMushafView() {
     };
   }, [trackerState?.student?.name, mushafFileBase]);
   const isPdfDisplayActive = viewMode === 'pdf' && Boolean(pdfPageData?.imageDataUrl);
-  useEffect(() => { isPdfDisplayActiveRef.current = isPdfDisplayActive; }, [isPdfDisplayActive]);
+  const activePrevPagePreview = (isPdfDisplayActive && pdfPageData?.layoutKind === 'mushaf620')
+    ? (prevPagePreview620 || prevPagePreview)
+    : prevPagePreview;
+  const activeNextPagePreview = (isPdfDisplayActive && pdfPageData?.layoutKind === 'mushaf620')
+    ? (nextPagePreview620 || nextPagePreview)
+    : nextPagePreview;
+  useEffect(() => {
+    isPdfDisplayActiveRef.current = isPdfDisplayActive;
+    isMushaf620LayoutRef.current = Boolean(isPdfDisplayActive && pdfPageData?.layoutKind === 'mushaf620');
+  }, [isPdfDisplayActive, pdfPageData?.layoutKind]);
 
   const undoPageAnnot = useCallback(() => {
     const hasNewOnPage = pendingAnnots.some((a) => a.stdPage === displayedPage);
@@ -1586,13 +1621,31 @@ export default function TrackerMushafView() {
       !pdfImgRect ||
       !isLocked ||
       isPeeking ||
-      !pos ||
-      pos.page !== displayedPage ||
-      activeLineNumber === null
+      !pos
     ) {
       return { visible: false, bandTop: 0, bandHeight: 36 };
     }
     const heightMultiplier = pageOpacity < 0.5 ? 10 : 5;
+
+    // For 620-page Mushaf PDFs, use the exact banner-aware & Basmalah-aware verse Y-coordinate
+    // so the spotlight never lands on Surah banners or drifts on multi-Surah Juz Amma pages.
+    if (
+      pdfPageData.layoutKind === 'mushaf620' &&
+      pos.mushaf620Page === displayedPage &&
+      typeof pos.mushaf620YFrac === 'number' &&
+      Number.isFinite(pos.mushaf620YFrac)
+    ) {
+      const { topFrac, botFrac, count } = getPdfLineGridSpec('mushaf620', displayedPage);
+      const lineH = Math.max(14, ((botFrac - topFrac) / Math.max(1, count)) * pdfImgRect.height);
+      const centerY = pos.mushaf620YFrac * pdfImgRect.height;
+      const bandHeight = Math.round(lineH * heightMultiplier);
+      const bandTop = Math.round(centerY - bandHeight / 2);
+      return { visible: true, bandTop, bandHeight };
+    }
+
+    if (pos.page !== displayedPage || activeLineNumber === null) {
+      return { visible: false, bandTop: 0, bandHeight: 36 };
+    }
     const band = computePdfLineBand(
       pdfPageData.layoutKind,
       displayedPage,
@@ -2915,18 +2968,18 @@ export default function TrackerMushafView() {
           >
             {/* Right slot (RTL start): Previous page end preview */}
             <div className="min-w-0 flex items-center justify-start">
-              {displayedPage > 1 && prevPagePreview && (
+              {displayedPage > 1 && activePrevPagePreview && (
                 <div
                   style={{
                     fontFamily: MUSHAF_FONT_FAMILY,
                     opacity: 0.9,
                     transition: 'opacity 300ms ease',
                   }}
-                  title={`آخر الصفحة ${prevPagePreview.page}${prevPagePreview.surahName ? ` — سورة ${prevPagePreview.surahName}` : ''}`}
+                  title={`آخر الصفحة ${activePrevPagePreview.page}${activePrevPagePreview.surahName ? ` — سورة ${activePrevPagePreview.surahName}` : ''}`}
                   className="pointer-events-none max-w-full text-[19px] leading-[1.6] text-[#2B1B06] select-none flex items-center gap-1.5"
                 >
                   <span className="text-[#8A6520] text-[13px] font-sans shrink-0 leading-none">→</span>
-                  <span className="truncate py-1">{formatUthmaniForKfgqpc(prevPagePreview.wordsText)}</span>
+                  <span className="truncate py-1">{formatUthmaniForKfgqpc(activePrevPagePreview.wordsText)}</span>
                 </div>
               )}
             </div>
@@ -2984,17 +3037,17 @@ export default function TrackerMushafView() {
 
             {/* Left slot (RTL end): Next page start preview */}
             <div className="min-w-0 flex items-center justify-end">
-              {displayedPage < 604 && nextPagePreview && (
+              {displayedPage < 604 && activeNextPagePreview && (
                 <div
                   style={{
                     fontFamily: MUSHAF_FONT_FAMILY,
                     opacity: isNearPageEnd ? 1 : 0.9,
                     transition: 'opacity 300ms ease',
                   }}
-                  title={`أول الصفحة ${nextPagePreview.page}${nextPagePreview.surahName ? ` — سورة ${nextPagePreview.surahName}` : ''}`}
+                  title={`أول الصفحة ${activeNextPagePreview.page}${activeNextPagePreview.surahName ? ` — سورة ${activeNextPagePreview.surahName}` : ''}`}
                   className="pointer-events-none max-w-full text-[19px] leading-[1.6] text-[#2B1B06] select-none flex items-center gap-1.5"
                 >
-                  <span className="truncate py-1">{formatUthmaniForKfgqpc(nextPagePreview.wordsText)}</span>
+                  <span className="truncate py-1">{formatUthmaniForKfgqpc(activeNextPagePreview.wordsText)}</span>
                   <span className="text-[#8A6520] text-[13px] font-sans shrink-0 leading-none">←</span>
                 </div>
               )}

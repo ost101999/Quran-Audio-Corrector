@@ -3,7 +3,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createQuranAsrBridge } = require('./quran-asr-bridge');
-const { writeMistakesToPdf } = require('./pdf-mistake-writer');
+const { writeMistakesToPdf, computeWordPageLocation } = require('./pdf-mistake-writer');
+const { MUSHAF_620_PAGE_STARTS, MUSHAF_620_FRAME, QURAN_AYAH_CHAR_LENGTHS, getPageVerseCoverage620 } = require('./mushaf-crop-data');
 
 function unpackAsarPath(p) {
     return String(p || '').replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
@@ -185,8 +186,42 @@ function createTrackerController({
         };
     };
 
+    const computeMushaf620Display = (pos) => {
+        if (!pos || !pos.locked || !pos.surah || !pos.ayah) {
+            return { mushaf620Page: null, mushaf620YFrac: null };
+        }
+        try {
+            const loc = computeWordPageLocation({
+                surah: pos.surah,
+                ayah: pos.ayah,
+                wordIdx: pos.wordIdx || 0,
+                totalWordsInAyah: pos.totalWordsInAyah || 1,
+                totalSourcePages: 620,
+            });
+            const stdPage = loc.stdPage || pos.page || 1;
+            let yFrac = (Number(loc.yPercent) || 50) / 100;
+            const cov = getPageVerseCoverage620(stdPage);
+            const seg = cov?.segments?.find(sg => sg.surah === pos.surah);
+            const lineH = MUSHAF_620_FRAME.lineHeightFrac || 0.061226;
+            if (seg && seg.textBotFrac > seg.textTopFrac) {
+                const segH = seg.textBotFrac - seg.textTopFrac;
+                const slotCount = Math.max(1, Math.round(segH / lineH));
+                const slotH = segH / slotCount;
+                const rel = Math.max(0, Math.min(segH - 0.0001, yFrac - seg.textTopFrac));
+                const slotIdx = Math.max(0, Math.min(slotCount - 1, Math.floor(rel / slotH)));
+                yFrac = seg.textTopFrac + (slotIdx + 0.5) * slotH;
+            }
+            return {
+                mushaf620Page: stdPage,
+                mushaf620YFrac: Number(yFrac.toFixed(5)),
+            };
+        } catch {
+            return { mushaf620Page: null, mushaf620YFrac: null };
+        }
+    };
+
     const getSnapshotState = () => {
-        const pos = session ? session.getPositionState() : {
+        const rawPos = session ? session.getPositionState() : {
             locked: false,
             cursorIdx: 0,
             page: 1,
@@ -200,6 +235,7 @@ function createTrackerController({
             offTrackPage: null,
             mistakes: [],
         };
+        const pos = { ...rawPos, ...computeMushaf620Display(rawPos) };
         return {
             active,
             trackingOnly: TRACKING_ONLY_MODE,
@@ -608,6 +644,64 @@ function createTrackerController({
             }
         }
 
+        const getVerseUthmaniWords = (surahId, ayahNum) => {
+            const start = wordIndex.ayahStartIdx.get(`${surahId}:${ayahNum}`);
+            if (start == null) return [];
+            const out = [];
+            for (let k = start; k < wordIndex.words.length; k++) {
+                const w = wordIndex.words[k];
+                if (w.surah !== surahId || w.ayah !== ayahNum) break;
+                if (w.uthmani) out.push(w.uthmani);
+            }
+            return out;
+        };
+
+        let prevPagePreview620 = prevPagePreview;
+        if (p > 1 && MUSHAF_620_PAGE_STARTS[p - 1]) {
+            const [curS, curA] = MUSHAF_620_PAGE_STARTS[p - 1];
+            let prevS = curS;
+            let prevA = curA - 1;
+            if (prevA < 1) {
+                prevS = Math.max(1, curS - 1);
+                prevA = QURAN_AYAH_CHAR_LENGTHS[prevS - 1]?.length || 1;
+            }
+            const toks = getVerseUthmaniWords(prevS, prevA);
+            const picked = [];
+            for (let i = toks.length - 1; i >= 0; i--) {
+                picked.unshift(toks[i]);
+                if (picked.length >= 2 && picked.join(' ').length >= 8) break;
+                if (picked.length >= 3) break;
+            }
+            const surahMeta = quranData.surahs.find(s => s.id === prevS) || null;
+            if (picked.length > 0) {
+                prevPagePreview620 = {
+                    page: p - 1,
+                    wordsText: picked.join(' '),
+                    surahName: surahMeta ? surahMeta.name : null,
+                };
+            }
+        }
+
+        let nextPagePreview620 = nextPagePreview;
+        if (p < 604 && MUSHAF_620_PAGE_STARTS[p]) {
+            const [nextS, nextA] = MUSHAF_620_PAGE_STARTS[p];
+            const toks = getVerseUthmaniWords(nextS, nextA);
+            const picked = [];
+            for (const t of toks) {
+                picked.push(t);
+                if (picked.length >= 2 && picked.join(' ').length >= 8) break;
+                if (picked.length >= 3) break;
+            }
+            const surahMeta = nextA === 1 ? (quranData.surahs.find(s => s.id === nextS) || null) : null;
+            if (picked.length > 0) {
+                nextPagePreview620 = {
+                    page: p + 1,
+                    wordsText: picked.join(' '),
+                    surahName: surahMeta ? surahMeta.name : null,
+                };
+            }
+        }
+
         return {
             page: p,
             surahs: quranData.surahs,
@@ -616,6 +710,8 @@ function createTrackerController({
             surahStarts: pageLinesObj?.surahStarts || [],
             prevPagePreview,
             nextPagePreview,
+            prevPagePreview620,
+            nextPagePreview620,
         };
     };
 
